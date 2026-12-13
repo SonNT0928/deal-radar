@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateAlerts } from '../src/services/detector.js';
 import { AlertRule, Voucher } from '../src/types.js';
-import { extractDiscountMeta, isSpecialSaleDay } from '../src/utils/vnTime.js';
+import { extractDiscountMeta, isSpecialSaleDay, unwrapAffiliateUrl } from '../src/utils/vnTime.js';
 
 const DEFAULT_RULES: AlertRule = {
   emailRecipients: ['buyer@example.com'],
@@ -170,4 +170,19 @@ test('extractDiscountMeta parses Vietnamese voucher headlines accurately', () =>
   assert.equal(atZero.discountPercent, 42);
   assert.equal(atZero.maxDiscountVnd, null);
   assert.equal(atZero.minOrderVnd, null);
+});
+
+test('unwrapAffiliateUrl extracts direct Shopee URL from go.isclix.com wrapper and rejects unsafe schemes', () => {
+  const wrapped =
+    'https://go.isclix.com/deep_link/7134283207981432914?url=https%3A%2F%2Fshopee.vn%2Fsearch%3FpromotionId%3D1573776971960320%26voucherCode%3DVIFOVCFR3';
+  assert.equal(
+    unwrapAffiliateUrl(wrapped),
+    'https://shopee.vn/search?promotionId=1573776971960320&voucherCode=VIFOVCFR3'
+  );
+
+  const direct = 'https://shopee.vn/m/ma-giam-gia';
+  assert.equal(unwrapAffiliateUrl(direct), direct);
+
+  const unsafe = 'https://go.isclix.com/deep_link/123?url=javascript:alert(1)';
+  assert.equal(unwrapAffiliateUrl(unsafe), unsafe);
 });

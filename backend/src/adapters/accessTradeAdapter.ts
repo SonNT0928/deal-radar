@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { AppConfig } from '../config.js';
 import { IncomingVoucher, Platform } from '../types.js';
-import { extractDiscountMeta } from '../utils/vnTime.js';
+import { extractDiscountMeta, unwrapAffiliateUrl } from '../utils/vnTime.js';
 import { VoucherAdapter } from './types.js';
 
 const TARGET_PLATFORMS: Array<{ platform: Platform; keywords: string[]; fallbackSlug: string }> = [
@@ -151,7 +151,7 @@ export const accessTradeAdapter: VoucherAdapter = {
       const baseDesc = String(item.content ?? item.description ?? '');
       const merchant = String(item.merchant ?? item.campaign ?? '');
       const domain = String(item.domain ?? '');
-      const affLink = String(item.aff_link ?? item.link ?? 'https://accesstrade.vn');
+      const affLink = unwrapAffiliateUrl(String(item.link || item.aff_link || 'https://shopee.vn'));
       const startsAt = item.start_time ? new Date(String(item.start_time)).toISOString() : now.toISOString();
       const expiresAt = item.end_time
         ? new Date(String(item.end_time)).toISOString()

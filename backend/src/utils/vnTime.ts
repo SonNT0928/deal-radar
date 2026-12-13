@@ -223,3 +223,33 @@ export function extractDiscountMeta(text: string): ParsedVoucherMeta {
     isFlashHour,
   };
 }
+
+/**
+ * Unwrap AccessTrade/isclix deep-link wrappers to the direct merchant URL
+ * when the inner URL uses a safe http/https scheme.
+ */
+export function unwrapAffiliateUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const isWrapper =
+      host === 'isclix.com' ||
+      host.endsWith('.isclix.com') ||
+      host === 'accesstrade.com.vn' ||
+      host.endsWith('.accesstrade.com.vn') ||
+      host === 'accesstrade.vn' ||
+      host.endsWith('.accesstrade.vn');
+    if (isWrapper) {
+      const inner = parsed.searchParams.get('url') ?? parsed.searchParams.get('redirect');
+      if (inner) {
+        const innerUrl = new URL(inner);
+        if (innerUrl.protocol === 'http:' || innerUrl.protocol === 'https:') {
+          return innerUrl.toString();
+        }
+      }
+    }
+  } catch {
+    // Keep original URL if parsing fails
+  }
+  return rawUrl;
+}
