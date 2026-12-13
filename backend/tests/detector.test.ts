@@ -149,4 +149,25 @@ test('extractDiscountMeta parses Vietnamese voucher headlines accurately', () =>
   const ttAlias = extractDiscountMeta('ttshop giảm 25% live giờ vàng mã TT25LIVE');
   assert.equal(ttAlias.platform, 'tiktok');
   assert.equal(ttAlias.isFlashHour, true);
+
+  // Real AccessTrade VNĐ formatting with thousands separators
+  const at1 = extractDiscountMeta(
+    '[ZEE Store Vietnam]-Giảm 20%-tối đa 30,000 VNĐ cho đơn tối thiểu 100,000 VNĐ'
+  );
+  assert.equal(at1.discountPercent, 20);
+  assert.equal(at1.maxDiscountVnd, 30_000);
+  assert.equal(at1.minOrderVnd, 100_000);
+
+  const at2 = extractDiscountMeta(
+    '[Lazada Mall]-Giảm 25%-tối đa 1,000,000 VNĐ cho đơn tối thiểu 2,000,000 VNĐ'
+  );
+  assert.equal(at2.platform, 'lazada');
+  assert.equal(at2.discountPercent, 25);
+  assert.equal(at2.maxDiscountVnd, 1_000_000);
+  assert.equal(at2.minOrderVnd, 2_000_000);
+
+  const atZero = extractDiscountMeta('[VIFON ]-Giảm 42%-tối đa 0 VNĐ cho đơn tối thiểu 0 VNĐ');
+  assert.equal(atZero.discountPercent, 42);
+  assert.equal(atZero.maxDiscountVnd, null);
+  assert.equal(atZero.minOrderVnd, null);
 });

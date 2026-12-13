@@ -122,13 +122,22 @@ export interface ParsedVoucherMeta {
 }
 
 function parseVietnameseMoney(numRaw: string, unitRaw: string | undefined): number {
-  const normalized = numRaw.replace(',', '.');
-  const val = Number.parseFloat(normalized);
-  if (!Number.isFinite(val)) return 0;
   const unit = (unitRaw ?? '').toLowerCase();
+  const isGroupedThousands = /^\d{1,3}(?:[.,]\d{3})+$/.test(numRaw);
+
+  let val: number;
+  if (isGroupedThousands && unit !== 'tr' && unit !== 'triệu' && unit !== 'm') {
+    val = Number.parseInt(numRaw.replace(/[.,]/g, ''), 10);
+  } else {
+    val = Number.parseFloat(numRaw.replace(',', '.'));
+  }
+
+  if (!Number.isFinite(val) || val <= 0) return 0;
   if (unit === 'tr' || unit === 'triệu' || unit === 'm') return Math.round(val * 1_000_000);
   if (unit === 'k' || unit === 'nghìn') return Math.round(val * 1_000);
-  if (val < 1000) return Math.round(val * 1_000);
+  if (val < 1000 && unit !== 'vnđ' && unit !== 'vnd' && unit !== 'đ') {
+    return Math.round(val * 1_000);
+  }
   return Math.round(val);
 }
 
@@ -158,17 +167,21 @@ export function extractDiscountMeta(text: string): ParsedVoucherMeta {
     }
   }
 
-  // Max discount e.g. "tối đa 100K", "max 200k", "giảm tối đa 1tr"
+  // Max discount e.g. "tối đa 100K", "tối đa 1,000,000 VNĐ", "giảm tối đa 1tr"
   let maxDiscountVnd: number | null = null;
-  const maxMatch = text.match(/(?:tối đa|toi da|max|đến)\s*(\d+(?:[.,]\d+)?)\s*(tr|triệu|k|nghìn|đ|vnd)?/i);
+  const maxMatch = text.match(
+    /(?:tối đa|toi da|max|đến)\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(tr|triệu|k|nghìn|vnđ|vnd|đ)?/i
+  );
   if (maxMatch) {
     const parsed = parseVietnameseMoney(maxMatch[1], maxMatch[2]);
     if (parsed > 0) maxDiscountVnd = parsed;
   }
 
-  // Min order e.g. "đơn từ 200K", "đơn tối thiểu 150k"
+  // Min order e.g. "đơn từ 200K", "đơn tối thiểu 2,000,000 VNĐ"
   let minOrderVnd: number | null = null;
-  const minMatch = text.match(/(?:đơn từ|don tu|tối thiểu|toi thieu|cho đơn|từ)\s*(\d+(?:[.,]\d+)?)\s*(tr|triệu|k|nghìn|đ|vnd)?/i);
+  const minMatch = text.match(
+    /(?:đơn từ|don tu|đơn tối thiểu|tối thiểu|toi thieu|cho đơn|từ)\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(tr|triệu|k|nghìn|vnđ|vnd|đ)?/i
+  );
   if (minMatch) {
     const parsed = parseVietnameseMoney(minMatch[1], minMatch[2]);
     if (parsed > 0) minOrderVnd = parsed;
