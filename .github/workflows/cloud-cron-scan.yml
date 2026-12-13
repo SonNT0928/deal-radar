@@ -1,0 +1,77 @@
+name: DealRadar 24/7 Cloud Watchdog & Auto-Failover
+
+on:
+  schedule:
+    # Regular scan + keep-alive + failover watchdog every 15 minutes
+    - cron: '*/15 * * * *'
+    # Pre-golden-hour scan (5 min before 00:00, 09:00, 12:00, 15:00, 18:00, 20:00, 21:00, 22:00 ICT)
+    - cron: '55 16,1,4,7,10,12,13,14 * * *'
+  workflow_dispatch:
+
+jobs:
+  watchdog-failover-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Primary Cloud (#1) and Failover to Backup (#2) if needed
+        env:
+          PRIMARY_URL: ${{ secrets.DEALRADAR_PRIMARY_URL }}
+          BACKUP_URL: ${{ secrets.DEALRADAR_BACKUP_URL }}
+          CRON_SECRET: ${{ secrets.DEALRADAR_CRON_SECRET }}
+        run: |
+          if [ -z "$PRIMARY_URL" ] && [ -z "$BACKUP_URL" ]; then
+            echo "Neither DEALRADAR_PRIMARY_URL nor DEALRADAR_BACKUP_URL is configured yet. Skipping."
+            exit 0
+          fi
+
+          PRIMARY_OK=0
+          if [ -n "$PRIMARY_URL" ]; then
+            CLEAN_PRIMARY="${PRIMARY_URL%/}"
+            echo "1) Checking Primary Cloud (#1): $CLEAN_PRIMARY/api/cron/scan"
+            HTTP_CODE=$(curl -sS -o /tmp/primary_resp.json -w "%{http_code}" --max-time 25 -X POST \
+              -H "x-cron-secret: $CRON_SECRET" \
+              "$CLEAN_PRIMARY/api/cron/scan" || echo "000")
+            cat /tmp/primary_resp.json 2>/dev/null || true
+            echo ""
+            echo "Primary HTTP status: $HTTP_CODE"
+            if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
+              PRIMARY_OK=1
+            fi
+          fi
+
+          if [ "$PRIMARY_OK" -eq 1 ]; then
+            echo "Primary Cloud (#1) is HEALTHY."
+            if [ -n "$BACKUP_URL" ]; then
+              CLEAN_BACKUP="${BACKUP_URL%/}"
+              echo "2) Warming Backup Cloud (#2) via /api/ping (no duplicate emails)..."
+              curl -sS --max-time 25 "$CLEAN_BACKUP/api/ping" || true
+              echo ""
+              echo "3) Syncing rules & feeds Primary -> Backup..."
+              curl -sS --max-time 25 -X POST \
+                -H "Content-Type: application/json" \
+                -H "x-cron-secret: $CRON_SECRET" \
+                -d "{\"targetUrl\":\"$CLEAN_BACKUP\"}" \
+                "$CLEAN_PRIMARY/api/backup/sync-to" || true
+              echo ""
+            fi
+            exit 0
+          fi
+
+          echo "WARNING: Primary Cloud (#1) failed or exhausted requests! Activating Failover -> Backup Cloud (#2)..."
+          if [ -z "$BACKUP_URL" ]; then
+            echo "ERROR: DEALRADAR_BACKUP_URL is not configured!"
+            exit 1
+          fi
+
+          CLEAN_BACKUP="${BACKUP_URL%/}"
+          BACKUP_CODE=$(curl -sS -o /tmp/backup_resp.json -w "%{http_code}" --max-time 60 -X POST \
+            -H "x-cron-secret: $CRON_SECRET" \
+            "$CLEAN_BACKUP/api/cron/scan" || echo "000")
+          cat /tmp/backup_resp.json 2>/dev/null || true
+          echo ""
+          echo "Backup HTTP status: $BACKUP_CODE"
+          if [ "$BACKUP_CODE" -ge 200 ] && [ "$BACKUP_CODE" -lt 300 ]; then
+            echo "Failover to Backup Cloud (#2) SUCCEEDED."
+            exit 0
+          fi
+          echo "ERROR: Both Primary and Backup Cloud failed!"
+          exit 1

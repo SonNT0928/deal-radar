@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "DealRadar - Săn Mã Giảm Giá",
+    "slug": "deal-radar",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.dealradar.app"
+    },
+    "android": {
+      "package": "com.dealradar.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#FFF3EE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-notifications"
+    ],
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}

@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: dealradar-backend
+    runtime: node
+    rootDir: backend
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/ping
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: TIMEZONE
+        value: Asia/Ho_Chi_Minh
+      - key: NODE_ROLE
+        value: backup
+      - key: DISABLE_INTERNAL_CRON
+        value: "true"
+      - key: ENABLE_DEMO_SOURCE
+        value: "true"
+      - key: DB_PATH
+        value: ./data/dealradar.sqlite
+      - key: CRON_SECRET
+        generateValue: true
+      - key: DEFAULT_ALERT_EMAIL
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: ACCESSTRADE_API_KEY
+        sync: false
+      - key: MIN_DISCOUNT_PERCENT
+        value: "20"
+      - key: MEGA_DISCOUNT_PERCENT
+        value: "30"
+      - key: NORMAL_DAY_SURGE_COUNT
+        value: "3"
+      - key: AUTO_SAVE_ENABLED
+        value: "true"
+      - key: AUTO_SAVE_MIN_SCORE
+        value: "70"
