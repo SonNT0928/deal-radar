@@ -42,3 +42,21 @@ services:
         value: "true"
       - key: AUTO_SAVE_MIN_SCORE
         value: "70"
+
+  - type: web
+    name: dealradar-app
+    runtime: static
+    rootDir: mobile
+    buildCommand: npm install && npm run build:web
+    staticPublishPath: dist
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: EXPO_PUBLIC_PRIMARY_API_URL
+        value: https://dealradar-backend-e3jsrtii4q-as.a.run.app
+      - key: EXPO_PUBLIC_BACKUP_API_URL
+        value: https://dealradar-backend-08t3.onrender.com
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

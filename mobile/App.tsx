@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -43,41 +43,43 @@ export default function App() {
     <SafeAreaProvider>
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         <StatusBar style="dark" />
-        <View style={styles.body}>
-          {activeTab === 'feed' && (
-            <FeedScreen
-              onGoSettings={() => setActiveTab('settings')}
-              onVaultCountChange={setVaultPending}
-            />
-          )}
-          {activeTab === 'flash' && <FlashScreen />}
-          {activeTab === 'vault' && <VaultScreen onVaultCountChange={setVaultPending} />}
-          {activeTab === 'alerts' && <AlertsScreen />}
-          {activeTab === 'settings' && <SettingsScreen />}
-        </View>
+        <View style={[styles.shell, Platform.OS === 'web' && styles.webShell]}>
+          <View style={styles.body}>
+            {activeTab === 'feed' && (
+              <FeedScreen
+                onGoSettings={() => setActiveTab('settings')}
+                onVaultCountChange={setVaultPending}
+              />
+            )}
+            {activeTab === 'flash' && <FlashScreen />}
+            {activeTab === 'vault' && <VaultScreen onVaultCountChange={setVaultPending} />}
+            {activeTab === 'alerts' && <AlertsScreen />}
+            {activeTab === 'settings' && <SettingsScreen />}
+          </View>
 
-        <View style={styles.tabBar}>
-          {TABS.map((tab) => {
-            const focused = activeTab === tab.key;
-            const showBadge = tab.key === 'vault' && vaultPending > 0;
-            return (
-              <Pressable key={tab.key} onPress={() => setActiveTab(tab.key)} style={styles.tabItem}>
-                <View style={styles.iconWrap}>
-                  <Ionicons
-                    name={focused ? tab.iconActive : tab.icon}
-                    size={22}
-                    color={focused ? COLORS.primary : COLORS.textMuted}
-                  />
-                  {showBadge && (
-                    <View style={styles.badge}>
-                      <Text style={styles.badgeText}>{vaultPending > 99 ? '99+' : vaultPending}</Text>
-                    </View>
-                  )}
-                </View>
-                <Text style={[styles.tabLabel, focused && styles.tabLabelActive]}>{tab.label}</Text>
-              </Pressable>
-            );
-          })}
+          <View style={styles.tabBar}>
+            {TABS.map((tab) => {
+              const focused = activeTab === tab.key;
+              const showBadge = tab.key === 'vault' && vaultPending > 0;
+              return (
+                <Pressable key={tab.key} onPress={() => setActiveTab(tab.key)} style={styles.tabItem}>
+                  <View style={styles.iconWrap}>
+                    <Ionicons
+                      name={focused ? tab.iconActive : tab.icon}
+                      size={22}
+                      color={focused ? COLORS.primary : COLORS.textMuted}
+                    />
+                    {showBadge && (
+                      <View style={styles.badge}>
+                        <Text style={styles.badgeText}>{vaultPending > 99 ? '99+' : vaultPending}</Text>
+                      </View>
+                    )}
+                  </View>
+                  <Text style={[styles.tabLabel, focused && styles.tabLabelActive]}>{tab.label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
       </SafeAreaView>
     </SafeAreaProvider>
@@ -88,6 +90,17 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.surface,
+  },
+  shell: {
+    flex: 1,
+    width: '100%',
+  },
+  webShell: {
+    maxWidth: 540,
+    alignSelf: 'center',
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: COLORS.border,
   },
   body: {
     flex: 1,

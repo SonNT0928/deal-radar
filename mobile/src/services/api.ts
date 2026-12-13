@@ -18,15 +18,20 @@ const STORAGE_BASE_URL_KEY = '@dealradar_api_base_url';
 const STORAGE_BACKUP_URL_KEY = '@dealradar_backup_api_base_url';
 const FAILOVER_WINDOW_MS = 5 * 60 * 1000;
 
+export const DEFAULT_PRIMARY_CLOUD_URL =
+  (process.env.EXPO_PUBLIC_PRIMARY_API_URL ?? '').trim() ||
+  'https://dealradar-backend-e3jsrtii4q-as.a.run.app';
+
+export const DEFAULT_BACKUP_CLOUD_URL =
+  (process.env.EXPO_PUBLIC_BACKUP_API_URL ?? '').trim() ||
+  'https://dealradar-backend-08t3.onrender.com';
+
 let activeRole: 'primary' | 'backup' = 'primary';
 let failoverUntilMs = 0;
 let lastFailoverReason: string | null = null;
 
 export function getDefaultBaseUrl(): string {
-  if (RNPlatform.OS === 'android') {
-    return 'http://10.0.2.2:4000';
-  }
-  return 'http://localhost:4000';
+  return DEFAULT_PRIMARY_CLOUD_URL.replace(/\/+$/, '');
 }
 
 export async function getApiBaseUrl(): Promise<string> {
@@ -45,7 +50,10 @@ export async function setApiBaseUrl(url: string): Promise<string> {
 
 export async function getBackupBaseUrl(): Promise<string> {
   const saved = await AsyncStorage.getItem(STORAGE_BACKUP_URL_KEY);
-  return saved ? saved.trim().replace(/\/+$/, '') : '';
+  if (saved === null) {
+    return DEFAULT_BACKUP_CLOUD_URL.replace(/\/+$/, '');
+  }
+  return saved.trim().replace(/\/+$/, '');
 }
 
 export async function setBackupBaseUrl(url: string): Promise<string> {

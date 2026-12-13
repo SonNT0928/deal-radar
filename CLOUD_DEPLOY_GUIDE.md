@@ -78,3 +78,14 @@ Mở App → tab **Cài Đặt → mục 1**:
 - **Cloud #1 (Chính):** Dán URL Google Cloud Run (`https://...a.run.app`)
 - **Cloud #2 (Dự phòng):** Dán URL Render (`https://...onrender.com`)
 - Bấm **Lưu & Kiểm tra cả 2 Cloud**. Khi Cloud #1 lỗi hoặc hết request, App tự chuyển sang Cloud #2 trong 5 phút rồi tự hồi phục về Cloud #1.
+
+---
+
+## Bước 5: Mở App 24/7 không cần PC (Web App / PWA cho cả iPhone & Android)
+
+File [render.yaml](file:///C:/Users/SonNT/.gemini/antigravity/scratch/deal-radar/render.yaml) đã khai báo thêm static site **`dealradar-app`** (miễn phí 0đ, gắn sẵn sẵn Cloud #1 & Cloud #2):
+1. Sau khi `git push` lên GitHub, vào **Render Dashboard → Blueprints → `deal-radar` → Sync / Apply** để Render tự tạo thêm `dealradar-app`.
+2. Render build xong sẽ cấp 1 URL cố định (dạng `https://dealradar-app.onrender.com`).
+3. Mở link này trên điện thoại rồi ghim thành icon App (chạy 24/7 không cần mở PC):
+   - **iPhone (Safari):** Bấm nút **Chia sẻ (Share)** → **Thêm vào Màn hình chính (Add to Home Screen)**.
+   - **Android (Chrome):** Bấm menu **⋮** → **Thêm vào màn hình chính / Cài đặt ứng dụng**.

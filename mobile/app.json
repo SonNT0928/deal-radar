@@ -24,6 +24,12 @@
       "expo-notifications"
     ],
     "web": {
+      "bundler": "metro",
+      "name": "DealRadar - Săn Mã Giảm Giá",
+      "shortName": "DealRadar",
+      "display": "standalone",
+      "themeColor": "#EE4D2D",
+      "backgroundColor": "#F4F5F8",
       "favicon": "./assets/favicon.png"
     }
   }
