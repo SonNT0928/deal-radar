@@ -6,7 +6,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
-import { initDatabase } from '../src/db.js';
+import {
+  initDatabase,
+  listVouchers,
+  reconcileMissingSourceVouchers,
+  upsertVouchers,
+} from '../src/db.js';
 
 async function withTestServer(
   fn: (baseUrl: string, previewDir: string) => Promise<void>,
@@ -200,13 +205,35 @@ test('Auto-vault, toggle-mode, quick-save-all, status update, and delete work en
     assert.equal(toggleJson.rules.peakModeEnabled, true);
     assert.equal(toggleJson.rules.autoSaveMinScore, 55);
 
-    // Quick-save all & update status to claimed_on_platform
+    // Quick-save all with explicit voucherIds (including non-existent ID negative case) & minScore=55
+    const allVouchersRes = await fetch(`${baseUrl}/api/vouchers`);
+    const allVouchersJson = (await allVouchersRes.json()) as {
+      vouchers: Array<{ id: number; hotScore: number }>;
+    };
+    const allIds = allVouchersJson.vouchers.map((v) => v.id);
+
     const quickRes = await fetch(`${baseUrl}/api/vault/quick-save-all`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ minScore: 50 }),
+      body: JSON.stringify({ minScore: 55 }),
     });
     assert.equal(quickRes.status, 200);
+    const quickJson = (await quickRes.json()) as { autoSavedCount: number; stats: { totalSaved: number } };
+    const hotOrGoodCount = allVouchersJson.vouchers.filter((v) => v.hotScore >= 55).length;
+    assert.equal(quickJson.stats.totalSaved, hotOrGoodCount);
+
+    const quickIdsRes = await fetch(`${baseUrl}/api/vault/quick-save-all`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voucherIds: [...allIds, 999999] }),
+    });
+    assert.equal(quickIdsRes.status, 200);
+    const quickIdsJson = (await quickIdsRes.json()) as {
+      autoSavedCount: number;
+      stats: { totalSaved: number };
+    };
+    assert.ok(quickIdsJson.autoSavedCount >= 1);
+    assert.equal(quickIdsJson.stats.totalSaved, allIds.length);
 
     const firstId = vault.items[0].id;
     const patchRes = await fetch(`${baseUrl}/api/vault/${firstId}/status`, {
@@ -398,4 +425,136 @@ test('Dual-server Primary <-> Backup HA sync-to and failover cron scan work live
     fs.rmSync(dir1, { recursive: true, force: true });
     fs.rmSync(dir2, { recursive: true, force: true });
   }
+});
+
+test('4-layer availability: feedback working/exhausted, hideDemo, negative 400/404, and missing-source reconciliation', async () => {
+  await withTestServer(async (baseUrl) => {
+    const scanRes = await fetch(`${baseUrl}/api/scan`, { method: 'POST' });
+    assert.equal(scanRes.status, 200);
+
+    const healthJson = (await (await fetch(`${baseUrl}/api/health`)).json()) as { hasRealSource: boolean };
+    assert.equal(healthJson.hasRealSource, false);
+
+    // hideDemo=true excludes demo vouchers
+    const noDemo = (await (await fetch(`${baseUrl}/api/vouchers?hideDemo=true`)).json()) as { count: number };
+    assert.equal(noDemo.count, 0);
+
+    const listJson = (await (await fetch(`${baseUrl}/api/vouchers`)).json()) as {
+      vouchers: Array<{ id: number }>;
+    };
+    const id1 = listJson.vouchers[0].id;
+    const id2 = listJson.vouchers[1].id;
+
+    // Feedback working
+    const workRes = await fetch(`${baseUrl}/api/vouchers/${id1}/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'working' }),
+    });
+    assert.equal(workRes.status, 200);
+    const workJson = (await workRes.json()) as {
+      voucher: { availabilityStatus: string; verifiedWorkingCount: number };
+    };
+    assert.equal(workJson.voucher.availabilityStatus, 'verified_working');
+    assert.equal(workJson.voucher.verifiedWorkingCount, 1);
+
+    // Feedback exhausted hides voucher from default GET /api/vouchers
+    const exhRes = await fetch(`${baseUrl}/api/vouchers/${id2}/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'exhausted' }),
+    });
+    assert.equal(exhRes.status, 200);
+
+    const afterExh = (await (await fetch(`${baseUrl}/api/vouchers`)).json()) as {
+      vouchers: Array<{ id: number }>;
+    };
+    assert.equal(afterExh.vouchers.some((v) => v.id === id2), false);
+
+    const withExh = (await (await fetch(`${baseUrl}/api/vouchers?includeExhausted=true`)).json()) as {
+      vouchers: Array<{ id: number }>;
+    };
+    assert.equal(withExh.vouchers.some((v) => v.id === id2), true);
+
+    // Negative tests: invalid status (400) & non-existent voucher (404)
+    const badStatus = await fetch(`${baseUrl}/api/vouchers/${id1}/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'invalid_state' }),
+    });
+    assert.equal(badStatus.status, 400);
+
+    const missingVoucher = await fetch(`${baseUrl}/api/vouchers/999999/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'exhausted' }),
+    });
+    assert.equal(missingVoucher.status, 404);
+  });
+
+  // Unit check for reconcileMissingSourceVouchers: 1 missed -> likely_exhausted, 2 missed -> exhausted
+  const ctx = initDatabase(':memory:');
+  const now = new Date('2026-05-01T10:00:00+07:00');
+  const expiresAt = new Date(now.getTime() + 6 * 3600 * 1000).toISOString();
+  const up1 = upsertVouchers(
+    ctx.db,
+    [
+      {
+        externalId: 'at_keep',
+        platform: 'shopee',
+        code: 'KEEP20',
+        title: 'Shopee Keep 20%',
+        description: '',
+        discountPercent: 20,
+        maxDiscountVnd: 100_000,
+        minOrderVnd: 200_000,
+        category: 'Mall',
+        affiliateUrl: 'https://shopee.vn',
+        sourceName: 'AccessTrade VN',
+        isDemo: false,
+        isFlashHour: false,
+        flashSlot: null,
+        startsAt: now.toISOString(),
+        expiresAt,
+        remainingRatio: null,
+      },
+      {
+        externalId: 'at_drop',
+        platform: 'lazada',
+        code: 'DROP30',
+        title: 'Lazada Drop 30%',
+        description: '',
+        discountPercent: 30,
+        maxDiscountVnd: 200_000,
+        minOrderVnd: 300_000,
+        category: 'LazMall',
+        affiliateUrl: 'https://lazada.vn',
+        sourceName: 'AccessTrade VN',
+        isDemo: false,
+        isFlashHour: false,
+        flashSlot: null,
+        startsAt: now.toISOString(),
+        expiresAt,
+        remainingRatio: null,
+      },
+    ],
+    now
+  );
+
+  const keepFp = up1.seenFingerprintsBySource['AccessTrade VN'][0];
+  // 1st scan missing DROP30 -> marked likely_exhausted
+  const rec1 = reconcileMissingSourceVouchers(ctx.db, { 'AccessTrade VN': [keepFp] }, now);
+  assert.equal(rec1.markedLikelyExhausted, 1);
+  assert.equal(rec1.markedExhausted, 0);
+
+  const list1 = listVouchers(ctx.db, {}, now);
+  assert.equal(list1.find((v) => v.code === 'DROP30')?.availabilityStatus, 'likely_exhausted');
+
+  // 2nd scan still missing DROP30 -> marked exhausted and hidden by default
+  const rec2 = reconcileMissingSourceVouchers(ctx.db, { 'AccessTrade VN': [keepFp] }, now);
+  assert.equal(rec2.markedExhausted, 1);
+
+  const list2 = listVouchers(ctx.db, {}, now);
+  assert.equal(list2.some((v) => v.code === 'DROP30'), false);
+  ctx.close();
 });

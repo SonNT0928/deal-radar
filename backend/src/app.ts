@@ -18,7 +18,9 @@ import {
   listSavedVouchers,
   listVouchers,
   quickSaveAllHot,
+  quickSaveVoucherIds,
   removeSavedVoucher,
+  reportVoucherFeedback,
   saveVoucherToVault,
   updateAlertRules,
   updateSavedVoucherStatus,
@@ -129,6 +131,8 @@ export function createApp(
     const nextFlashSlot = slots.find((s) => s.status === 'active') ?? slots.find((s) => s.status === 'upcoming') ?? null;
 
     const vaultStats = getVaultStats(db, now);
+    const activeSources = getAdapterStatuses(config, db);
+    const hasRealSource = activeSources.some((s) => s.configured && !s.isDemo);
 
     res.json({
       ok: true,
@@ -138,7 +142,8 @@ export function createApp(
       isSpecialSaleDay: special.isSpecial,
       specialSaleLabel: special.label,
       emailMode: resolveEmailMode(config),
-      activeSources: getAdapterStatuses(config, db),
+      activeSources,
+      hasRealSource,
       nextFlashSlot,
       lastScanAt: runtimeState.lastScanAt,
       totalVouchers: countVouchers(db),
@@ -156,6 +161,8 @@ export function createApp(
     const onlyFlash = req.query.onlyFlash === 'true';
     const onlyHot = req.query.onlyHot === 'true';
     const onlyNormalDaySurge = req.query.onlyNormalDaySurge === 'true';
+    const hideDemo = req.query.hideDemo === 'true';
+    const includeExhausted = req.query.includeExhausted === 'true';
     const search = typeof req.query.search === 'string' ? req.query.search : '';
     const limit = req.query.limit ? Number(req.query.limit) : 100;
     const rules = getAlertRules(db);
@@ -167,6 +174,8 @@ export function createApp(
       onlyHot,
       minHotScore: rules.autoSaveMinScore,
       onlyNormalDaySurge,
+      hideDemo,
+      includeExhausted,
       search,
       limit: Number.isFinite(limit) ? limit : 100,
     });
@@ -175,6 +184,29 @@ export function createApp(
       count: vouchers.length,
       vouchers,
     });
+  });
+
+  app.post('/api/vouchers/:id/feedback', (req: Request, res: Response) => {
+    const voucherId = Number(req.params.id);
+    if (!Number.isInteger(voucherId) || voucherId <= 0) {
+      res.status(400).json({ error: 'ID mã không hợp lệ' });
+      return;
+    }
+    const parsed = z
+      .object({
+        status: z.enum(['working', 'exhausted']),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Trạng thái phản hồi không hợp lệ (working | exhausted)' });
+      return;
+    }
+    const updated = reportVoucherFeedback(db, voucherId, parsed.data.status, new Date());
+    if (!updated) {
+      res.status(404).json({ error: 'Không tìm thấy mã giảm giá' });
+      return;
+    }
+    res.json({ ok: true, voucher: updated });
   });
 
   app.get('/api/flash-schedule', (_req: Request, res: Response) => {
@@ -356,11 +388,12 @@ export function createApp(
   // --- Vault & Peak Mode Routes ---
   app.get('/api/vault', (req: Request, res: Response) => {
     const statusParam = typeof req.query.status === 'string' ? req.query.status : 'all';
+    const hideDemo = req.query.hideDemo === 'true';
     const validStatus: ClaimStatus | 'all' =
       statusParam === 'saved' || statusParam === 'claimed_on_platform' || statusParam === 'used'
         ? statusParam
         : 'all';
-    const data = listSavedVouchers(db, validStatus, new Date());
+    const data = listSavedVouchers(db, validStatus, new Date(), hideDemo);
     const rules = getAlertRules(db);
     res.json({
       ...data,
@@ -398,8 +431,21 @@ export function createApp(
 
   app.post('/api/vault/quick-save-all', (req: Request, res: Response) => {
     const rules = getAlertRules(db);
+    const parsedIds = Array.isArray(req.body?.voucherIds)
+      ? req.body.voucherIds.filter((id: unknown): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
+      : [];
+
+    if (parsedIds.length > 0) {
+      const result = quickSaveVoucherIds(db, parsedIds, rules.accountLabel, new Date(), 'peak_quick');
+      res.json({
+        ...result,
+        stats: getVaultStats(db),
+      });
+      return;
+    }
+
     const bodyScore = typeof req.body?.minScore === 'number' ? req.body.minScore : rules.autoSaveMinScore;
-    const minScore = Math.max(40, Math.min(95, Math.round(bodyScore)));
+    const minScore = Math.max(0, Math.min(95, Math.round(bodyScore)));
     const result = quickSaveAllHot(db, minScore, rules.platforms, rules.accountLabel, new Date(), 'peak_quick');
     res.json({
       ...result,

@@ -3,6 +3,7 @@ export type Platform = 'shopee' | 'lazada' | 'tiki' | 'tiktok' | 'other';
 export type HotTier = 'SUPER_HOT' | 'HOT' | 'GOOD' | 'NORMAL';
 export type SaveMode = 'auto' | 'manual' | 'peak_quick';
 export type ClaimStatus = 'saved' | 'claimed_on_platform' | 'used';
+export type AvailabilityStatus = 'active' | 'verified_working' | 'likely_exhausted' | 'exhausted';
 
 export type AlertType =
   | 'MEGA_VOUCHER'
@@ -44,6 +45,11 @@ export interface Voucher extends IncomingVoucher {
   hotTier: HotTier;
   hotReasons: string[];
   savedStatus?: ClaimStatus | null;
+  availabilityStatus: AvailabilityStatus;
+  missedScans: number;
+  verifiedWorkingCount: number;
+  reportedExhaustedCount: number;
+  lastVerifiedAt: string | null;
 }
 
 export interface SavedVoucherItem extends Voucher {

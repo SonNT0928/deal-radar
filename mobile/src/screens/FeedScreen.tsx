@@ -16,6 +16,7 @@ import { VoucherCard } from '../components/VoucherCard';
 import { api, getActiveCloudStatus } from '../services/api';
 import { COLORS } from '../theme';
 import { HealthResponse, Platform, Voucher } from '../types';
+import { showNotice } from '../utils/notifyUi';
 
 const PLATFORM_FILTERS: Array<{ key: Platform | 'all'; label: string }> = [
   { key: 'all', label: 'Tất cả' },
@@ -43,24 +44,33 @@ export const FeedScreen: React.FC<{
   const [minDiscount, setMinDiscount] = useState<number>(20);
   const [onlyFlash, setOnlyFlash] = useState<boolean>(false);
   const [onlyHot, setOnlyHot] = useState<boolean>(false);
+  const [hideDemo, setHideDemo] = useState<boolean>(false);
   const [autoSaveEnabled, setAutoSaveEnabled] = useState<boolean>(true);
+  const [autoSaveMinScore, setAutoSaveMinScore] = useState<number>(70);
   const [peakModeEnabled, setPeakModeEnabled] = useState<boolean>(false);
   const [search, setSearch] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [scanning, setScanning] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const inFlightPoll = useRef<boolean>(false);
+
+  const flashToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((curr) => (curr === msg ? null : curr)), 5000);
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
       setError(null);
       const [hRes, vRes] = await Promise.all([
         api.getHealth(),
-        api.getVouchers({ platform, minDiscount, onlyFlash, onlyHot, search }),
+        api.getVouchers({ platform, minDiscount, onlyFlash, onlyHot, hideDemo, search }),
       ]);
       setHealth(hRes);
       setCloudRole(getActiveCloudStatus().activeRole);
       setAutoSaveEnabled(hRes.autoSaveEnabled);
+      setAutoSaveMinScore(hRes.autoSaveMinScore);
       setPeakModeEnabled(hRes.peakModeEnabled);
       onVaultCountChange?.(hRes.vaultPendingCount);
       setVouchers(vRes.vouchers);
@@ -69,7 +79,7 @@ export const FeedScreen: React.FC<{
     } finally {
       setLoading(false);
     }
-  }, [platform, minDiscount, onlyFlash, onlyHot, search, onVaultCountChange]);
+  }, [platform, minDiscount, onlyFlash, onlyHot, hideDemo, search, onVaultCountChange]);
 
   useEffect(() => {
     void loadData();
@@ -96,12 +106,11 @@ export const FeedScreen: React.FC<{
     try {
       const res = await api.triggerScan();
       await loadData();
-      Alert.alert(
-        'Quét hoàn tất',
-        `Đã quét ${res.fetched} ưu đãi (mới: ${res.inserted}, tự lưu vào Ví: ${res.autoSavedCount}).\nCảnh báo Email kích hoạt: ${res.alertsTriggered.length}.`
-      );
+      const msg = `Đã quét ${res.fetched} ưu đãi (mới: ${res.inserted}, tự lưu vào Ví: ${res.autoSavedCount}). Cảnh báo Email: ${res.alertsTriggered.length}.`;
+      flashToast(`✅ ${msg}`);
+      showNotice('Quét hoàn tất', msg);
     } catch (err) {
-      Alert.alert('Lỗi quét mã', err instanceof Error ? err.message : 'Thử lại sau');
+      showNotice('Lỗi quét mã', err instanceof Error ? err.message : 'Thử lại sau');
     } finally {
       setScanning(false);
     }
@@ -113,12 +122,19 @@ export const FeedScreen: React.FC<{
     try {
       const res = await api.toggleVaultMode({ autoSaveEnabled: next });
       await loadData();
-      if (next && res.newlyAutoSaved > 0) {
-        Alert.alert('Đã bật Tự Lưu Mã Ngon', `Tự động thêm ${res.newlyAutoSaved} mã ngon vào Ví của bạn.`);
+      if (next) {
+        const msg =
+          res.newlyAutoSaved > 0
+            ? `Đã bật Tự Lưu Mã Ngon — thêm ${res.newlyAutoSaved} mã vào Ví.`
+            : 'Đã bật Tự Lưu Mã Ngon (các mã đạt ngưỡng đều đã nằm trong Ví).';
+        flashToast(`✅ ${msg}`);
+        if (res.newlyAutoSaved > 0) showNotice('Đã bật Tự Lưu Mã Ngon', msg);
+      } else {
+        flashToast('⏸️ Đã tắt Tự Lưu Mã Ngon.');
       }
     } catch (err) {
       setAutoSaveEnabled(!next);
-      Alert.alert('Lỗi', err instanceof Error ? err.message : 'Thử lại sau');
+      showNotice('Lỗi', err instanceof Error ? err.message : 'Thử lại sau');
     }
   };
 
@@ -131,24 +147,45 @@ export const FeedScreen: React.FC<{
         await api.triggerScan();
       }
       await loadData();
+      flashToast(next ? '⚡ Đã bật Chế độ Cao Điểm (tự quét mỗi 15s).' : 'Đã tắt Chế độ Cao Điểm.');
     } catch (err) {
       setPeakModeEnabled(!next);
-      Alert.alert('Lỗi', err instanceof Error ? err.message : 'Thử lại sau');
+      showNotice('Lỗi', err instanceof Error ? err.message : 'Thử lại sau');
     }
   };
 
-  const handleQuickSaveAll = async () => {
+  const handleQuickSaveHot = async () => {
     try {
-      const res = await api.quickSaveAllHot();
+      const res = await api.quickSaveAllHot({ minScore: autoSaveMinScore });
       await loadData();
-      Alert.alert(
-        'Gom mã thành công',
+
+      const msg =
         res.autoSavedCount > 0
-          ? `Đã lưu nhanh ${res.autoSavedCount} mã ngon vào Ví!`
-          : 'Các mã ngon đều đã nằm trong Ví của bạn.'
-      );
+          ? `Đã gom thêm ${res.autoSavedCount} mã ngon (≥${autoSaveMinScore}đ) vào Ví (${res.stats.pendingClaim} chờ lưu sàn)!`
+          : `Tất cả mã ngon (≥${autoSaveMinScore}đ) đều đã nằm sẵn trong Ví Mã!`;
+      flashToast(`✅ ${msg}`);
+      showNotice('Gom mã ngon thành công', msg);
     } catch (err) {
-      Alert.alert('Lỗi', err instanceof Error ? err.message : 'Không thể gom mã');
+      showNotice('Lỗi', err instanceof Error ? err.message : 'Không thể gom mã');
+    }
+  };
+
+  const handleQuickSaveEverything = async () => {
+    try {
+      const targetIds = vouchers.map((v) => v.id);
+      const res = await api.quickSaveAllHot(
+        targetIds.length > 0 ? { minScore: 0, voucherIds: targetIds } : { minScore: 0 }
+      );
+      await loadData();
+
+      const msg =
+        res.autoSavedCount > 0
+          ? `Đã gom tất cả (+${res.autoSavedCount} mã mới) vào Ví (tổng ${res.stats.totalSaved} mã)!`
+          : `Toàn bộ ${res.stats.totalSaved} mã đều đã nằm sẵn trong Ví Mã!`;
+      flashToast(`✅ ${msg}`);
+      showNotice('Gom tất cả mã thành công', msg);
+    } catch (err) {
+      showNotice('Lỗi', err instanceof Error ? err.message : 'Không thể gom mã');
     }
   };
 
@@ -236,9 +273,28 @@ export const FeedScreen: React.FC<{
       {peakModeEnabled && (
         <View style={styles.peakBanner}>
           <Text style={styles.peakBannerText}>⚡ CHẾ ĐỘ CAO ĐIỂM ĐANG BẬT — Tự quét mỗi 15s</Text>
-          <Pressable onPress={() => void handleQuickSaveAll()} style={styles.peakBulkBtn}>
-            <Text style={styles.peakBulkBtnText}>Gom hết mã ngon</Text>
-          </Pressable>
+          <View style={styles.peakBtnRow}>
+            <Pressable onPress={() => void handleQuickSaveHot()} style={styles.peakBulkBtn}>
+              <Text style={styles.peakBulkBtnText}>Gom mã ngon (≥{autoSaveMinScore}đ)</Text>
+            </Pressable>
+            <Pressable onPress={() => void handleQuickSaveEverything()} style={styles.peakAllBtn}>
+              <Text style={styles.peakAllBtnText}>Gom tất cả mã</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+
+      {health && health.hasRealSource === false && (
+        <View style={styles.demoNoticeBanner}>
+          <Text style={styles.demoNoticeText}>
+            ℹ️ Đang dùng dữ liệu mẫu [Demo] nên không nhập được trên sàn. Hãy gắn ACCESSTRADE_API_KEY miễn phí (xem ACCESSTRADE_GUIDE.md) để lấy mã thật!
+          </Text>
+        </View>
+      )}
+
+      {toastMsg && (
+        <View style={styles.toastBanner}>
+          <Text style={styles.toastText}>{toastMsg}</Text>
         </View>
       )}
 
@@ -302,6 +358,12 @@ export const FeedScreen: React.FC<{
             style={[styles.chip, onlyHot && { backgroundColor: '#7C3AED', borderColor: '#7C3AED' }]}
           >
             <Text style={[styles.chipText, onlyHot && styles.chipTextActive]}>💎 Chỉ Mã Ngon</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setHideDemo((v) => !v)}
+            style={[styles.chip, hideDemo && { backgroundColor: COLORS.success, borderColor: COLORS.success }]}
+          >
+            <Text style={[styles.chipText, hideDemo && styles.chipTextActive]}>Ẩn mã Demo</Text>
           </Pressable>
         </ScrollView>
       </View>
@@ -444,9 +506,6 @@ const styles = StyleSheet.create({
   modeTogglePeakOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
   modeToggleText: { fontSize: 11, fontWeight: '800', color: COLORS.textPrimary },
   peakBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     backgroundColor: '#FEF3C7',
     borderWidth: 1,
     borderColor: '#F59E0B',
@@ -455,14 +514,51 @@ const styles = StyleSheet.create({
     borderRadius: 11,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    gap: 7,
+  },
+  peakBannerText: { color: '#92400E', fontSize: 11, fontWeight: '800' },
+  peakBtnRow: {
+    flexDirection: 'row',
     gap: 8,
   },
-  peakBannerText: { color: '#92400E', fontSize: 11, fontWeight: '800', flex: 1 },
   peakBulkBtn: {
+    flex: 1,
+    alignItems: 'center',
     backgroundColor: '#111827',
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 7,
     borderRadius: 8,
   },
   peakBulkBtnText: { color: '#FCD34D', fontSize: 11, fontWeight: '800' },
+  peakAllBtn: {
+    flex: 1,
+    alignItems: 'center',
+    backgroundColor: COLORS.indigo,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+  },
+  peakAllBtnText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  toastBanner: {
+    backgroundColor: COLORS.successSoft,
+    borderWidth: 1,
+    borderColor: '#6EE7B7',
+    marginHorizontal: 14,
+    marginTop: 8,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  toastText: { color: COLORS.success, fontSize: 12, fontWeight: '700' },
+  demoNoticeBanner: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    marginHorizontal: 14,
+    marginTop: 8,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  demoNoticeText: { color: '#92400E', fontSize: 11, fontWeight: '700', lineHeight: 16 },
 });

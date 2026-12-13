@@ -6,10 +6,23 @@
   [string]$ServiceName = "dealradar-backend",
   [string]$CronSecret = "",
   [string]$DefaultAlertEmail = "",
-  [string]$BackupUrl = ""
+  [string]$BackupUrl = "",
+  [switch]$SkipDeploy
 )
 
 $ErrorActionPreference = "Stop"
+
+function Test-SchedulerJobExists {
+  param([string]$JobName, [string]$Location)
+  $prevPref = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    & gcloud scheduler jobs describe $JobName --location $Location --quiet 2>$null | Out-Null
+    return ($LASTEXITCODE -eq 0)
+  } finally {
+    $ErrorActionPreference = $prevPref
+  }
+}
 
 if (-not (Get-Command gcloud -ErrorAction SilentlyContinue)) {
   Write-Host "Chưa cài Google Cloud CLI (gcloud). Chạy 2 lệnh sau trong PowerShell rồi chạy lại script này:" -ForegroundColor Yellow
@@ -50,18 +63,22 @@ if (-not [string]::IsNullOrWhiteSpace($BackupUrl)) {
   $EnvVars = "$EnvVars,BACKUP_CLOUD_URL=$CleanBackup"
 }
 
-Write-Host "[2/5] Deploy Cloud #1 (Primary) lên Google Cloud Run ($Region - Singapore)..." -ForegroundColor Cyan
-gcloud run deploy $ServiceName `
-  --source "$BackendDir" `
-  --region $Region `
-  --platform managed `
-  --allow-unauthenticated `
-  --memory 512Mi `
-  --cpu 1 `
-  --min-instances 0 `
-  --max-instances 2 `
-  --set-env-vars "$EnvVars"
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (-not $SkipDeploy) {
+  Write-Host "[2/5] Deploy Cloud #1 (Primary) lên Google Cloud Run ($Region - Singapore)..." -ForegroundColor Cyan
+  gcloud run deploy $ServiceName `
+    --source "$BackendDir" `
+    --region $Region `
+    --platform managed `
+    --allow-unauthenticated `
+    --memory 512Mi `
+    --cpu 1 `
+    --min-instances 0 `
+    --max-instances 2 `
+    --set-env-vars "$EnvVars"
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} else {
+  Write-Host "[2/5] Bỏ qua bước build/deploy Cloud Run (-SkipDeploy)." -ForegroundColor Gray
+}
 
 $PrimaryUrl = (gcloud run services describe $ServiceName --region $Region --format "value(status.url)").Trim()
 Write-Host "[3/5] Cloud #1 URL cố định: $PrimaryUrl" -ForegroundColor Green
@@ -70,8 +87,7 @@ Write-Host "[4/5] Cấu hình Google Cloud Scheduler 24/7..." -ForegroundColor C
 $ScanUrl = "$PrimaryUrl/api/cron/scan"
 
 $RegularJob = "$ServiceName-regular-10m"
-gcloud scheduler jobs describe $RegularJob --location $Region 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) {
+if (Test-SchedulerJobExists -JobName $RegularJob -Location $Region) {
   gcloud scheduler jobs update http $RegularJob `
     --location $Region `
     --schedule "*/10 * * * *" `
@@ -88,10 +104,10 @@ if ($LASTEXITCODE -eq 0) {
     --http-method POST `
     --headers "x-cron-secret=$CronSecret"
 }
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $FlashJob = "$ServiceName-flash-hours"
-gcloud scheduler jobs describe $FlashJob --location $Region 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) {
+if (Test-SchedulerJobExists -JobName $FlashJob -Location $Region) {
   gcloud scheduler jobs update http $FlashJob `
     --location $Region `
     --schedule "55,58 8,11,14,17,19,20,21,23 * * *" `
@@ -108,6 +124,7 @@ if ($LASTEXITCODE -eq 0) {
     --http-method POST `
     --headers "x-cron-secret=$CronSecret"
 }
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (-not [string]::IsNullOrWhiteSpace($BackupUrl)) {
   $CleanBackup = $BackupUrl.Trim().TrimEnd('/')

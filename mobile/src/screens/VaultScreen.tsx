@@ -16,6 +16,7 @@ import { api } from '../services/api';
 import { claimVoucherOneTap } from '../services/platformLinks';
 import { COLORS, PLATFORM_STYLES, formatVndShort } from '../theme';
 import { ClaimStatus, SavedVoucherItem, VaultStats } from '../types';
+import { showNotice } from '../utils/notifyUi';
 
 const STATUS_TABS: Array<{ key: ClaimStatus | 'all'; label: string }> = [
   { key: 'saved', label: 'Chờ lưu sàn' },
@@ -43,7 +44,13 @@ export const VaultScreen: React.FC<{ onVaultCountChange?: (pending: number) => v
   const [loading, setLoading] = useState<boolean>(true);
   const [busyBulk, setBusyBulk] = useState<boolean>(false);
   const [peakTickSec, setPeakTickSec] = useState<number>(15);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const inFlightPoll = useRef<boolean>(false);
+
+  const flashToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((curr) => (curr === msg ? null : curr)), 5000);
+  }, []);
 
   const loadVault = useCallback(async () => {
     try {
@@ -122,19 +129,37 @@ export const VaultScreen: React.FC<{ onVaultCountChange?: (pending: number) => v
     }
   };
 
-  const handleBulkQuickSave = async () => {
+  const handleBulkQuickSaveHot = async () => {
     setBusyBulk(true);
     try {
-      const res = await api.quickSaveAllHot(autoSaveMinScore);
+      const res = await api.quickSaveAllHot({ minScore: autoSaveMinScore });
       await loadVault();
-      Alert.alert(
-        'Đã gom mã ngon',
+      const msg =
         res.autoSavedCount > 0
-          ? `Đã thêm nhanh ${res.autoSavedCount} mã ngon vào Ví (${res.stats.pendingClaim} mã chờ lưu lên sàn).`
-          : 'Tất cả mã ngon hiện có đã nằm sẵn trong Ví của bạn!'
-      );
+          ? `Đã gom thêm ${res.autoSavedCount} mã ngon (≥${autoSaveMinScore}đ) vào Ví (${res.stats.pendingClaim} chờ lưu sàn)!`
+          : `Tất cả mã ngon (≥${autoSaveMinScore}đ) đều đã nằm sẵn trong Ví!`;
+      flashToast(`✅ ${msg}`);
+      showNotice('Đã gom mã ngon', msg);
     } catch (err) {
-      Alert.alert('Lỗi', err instanceof Error ? err.message : 'Không gom được mã');
+      showNotice('Lỗi', err instanceof Error ? err.message : 'Không gom được mã');
+    } finally {
+      setBusyBulk(false);
+    }
+  };
+
+  const handleBulkQuickSaveAll = async () => {
+    setBusyBulk(true);
+    try {
+      const res = await api.quickSaveAllHot({ minScore: 0 });
+      await loadVault();
+      const msg =
+        res.autoSavedCount > 0
+          ? `Đã gom tất cả (+${res.autoSavedCount} mã mới) vào Ví (${res.stats.pendingClaim} chờ lưu sàn)!`
+          : `Toàn bộ ${res.stats.totalSaved} mã đều đã nằm sẵn trong Ví!`;
+      flashToast(`✅ ${msg}`);
+      showNotice('Đã gom tất cả mã', msg);
+    } catch (err) {
+      showNotice('Lỗi', err instanceof Error ? err.message : 'Không gom được mã');
     } finally {
       setBusyBulk(false);
     }
@@ -159,6 +184,16 @@ export const VaultScreen: React.FC<{ onVaultCountChange?: (pending: number) => v
   const handleDelete = async (item: SavedVoucherItem) => {
     await api.removeFromVault(item.id);
     await loadVault();
+  };
+
+  const handleMarkExhausted = async (item: SavedVoucherItem) => {
+    try {
+      await api.reportVoucherFeedback(item.id, 'exhausted');
+      await loadVault();
+      flashToast(`✅ Đã báo mã ${item.code} hết lượt và ẩn khỏi Ví.`);
+    } catch (err) {
+      showNotice('Lỗi', err instanceof Error ? err.message : 'Không cập nhật được');
+    }
   };
 
   const handleCopyOnly = async (code: string) => {
@@ -214,19 +249,35 @@ export const VaultScreen: React.FC<{ onVaultCountChange?: (pending: number) => v
           </View>
         </View>
 
-        <Pressable
-          onPress={handleBulkQuickSave}
-          disabled={busyBulk}
-          style={[styles.bulkBtn, busyBulk && { opacity: 0.7 }]}
-        >
-          <Ionicons name="flash" size={16} color="#111827" />
-          <Text style={styles.bulkBtnText}>
-            {busyBulk
-              ? 'Đang gom mã ngon...'
-              : `⚡ Gom ngay tất cả mã ngon (${stats.pendingClaim} chờ lưu sàn)`}
-          </Text>
-        </Pressable>
+        <View style={styles.bulkBtnRow}>
+          <Pressable
+            onPress={handleBulkQuickSaveHot}
+            disabled={busyBulk}
+            style={[styles.bulkBtn, busyBulk && { opacity: 0.7 }]}
+          >
+            <Ionicons name="flash" size={15} color="#111827" />
+            <Text style={styles.bulkBtnText}>
+              {busyBulk ? 'Đang gom...' : `⚡ Gom mã ngon (≥${autoSaveMinScore}đ)`}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={handleBulkQuickSaveAll}
+            disabled={busyBulk}
+            style={[styles.bulkAllBtn, busyBulk && { opacity: 0.7 }]}
+          >
+            <Ionicons name="download-outline" size={15} color="#FFFFFF" />
+            <Text style={styles.bulkAllBtnText}>
+              {busyBulk ? 'Đang gom...' : '📥 Gom tất cả mã'}
+            </Text>
+          </Pressable>
+        </View>
       </View>
+
+      {toastMsg && (
+        <View style={styles.toastBanner}>
+          <Text style={styles.toastText}>{toastMsg}</Text>
+        </View>
+      )}
 
       <View style={styles.tabsRow}>
         {STATUS_TABS.map((t) => (
@@ -297,12 +348,16 @@ export const VaultScreen: React.FC<{ onVaultCountChange?: (pending: number) => v
                   {item.claimStatus !== 'used' && (
                     <Pressable onPress={() => void handleMarkUsed(item)} style={styles.secBtn}>
                       <Ionicons name="checkmark-done-outline" size={14} color={COLORS.success} />
-                      <Text style={[styles.secBtnText, { color: COLORS.success }]}>Đánh dấu đã dùng</Text>
+                      <Text style={[styles.secBtnText, { color: COLORS.success }]}>Đã dùng</Text>
                     </Pressable>
                   )}
+                  <Pressable onPress={() => void handleMarkExhausted(item)} style={styles.secBtn}>
+                    <Ionicons name="close-circle-outline" size={14} color={COLORS.gold} />
+                    <Text style={[styles.secBtnText, { color: COLORS.gold }]}>Hết lượt</Text>
+                  </Pressable>
                   <Pressable onPress={() => void handleDelete(item)} style={styles.secBtn}>
                     <Ionicons name="trash-outline" size={14} color={COLORS.danger} />
-                    <Text style={[styles.secBtnText, { color: COLORS.danger }]}>Xóa khỏi Ví</Text>
+                    <Text style={[styles.secBtnText, { color: COLORS.danger }]}>Xóa</Text>
                   </Pressable>
                 </View>
               </View>
@@ -354,16 +409,34 @@ const styles = StyleSheet.create({
   toggleTitle: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   toggleDesc: { color: '#9CA3AF', fontSize: 11, marginTop: 2, lineHeight: 15 },
   divider: { height: 1, backgroundColor: '#374151', marginVertical: 6 },
+  bulkBtnRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
   bulkBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 5,
     backgroundColor: '#FCD34D',
     paddingVertical: 10,
+    paddingHorizontal: 8,
     borderRadius: 10,
   },
-  bulkBtnText: { color: '#111827', fontSize: 13, fontWeight: '800' },
+  bulkBtnText: { color: '#111827', fontSize: 12, fontWeight: '800' },
+  bulkAllBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: COLORS.indigo,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: 10,
+  },
+  bulkAllBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
   tabsRow: {
     flexDirection: 'row',
     paddingHorizontal: 14,
@@ -431,4 +504,15 @@ const styles = StyleSheet.create({
   secBtnText: { fontSize: 12, fontWeight: '700' },
   emptyBox: { alignItems: 'center', padding: 36, gap: 10 },
   emptyText: { fontSize: 13, color: COLORS.textMuted, textAlign: 'center', lineHeight: 19 },
+  toastBanner: {
+    backgroundColor: COLORS.successSoft,
+    borderWidth: 1,
+    borderColor: '#6EE7B7',
+    marginHorizontal: 14,
+    marginTop: 8,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  toastText: { color: COLORS.success, fontSize: 12, fontWeight: '700' },
 });

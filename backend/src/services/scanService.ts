@@ -9,6 +9,7 @@ import {
   insertAlertLog,
   listPushTokens,
   markVouchersNotified,
+  reconcileMissingSourceVouchers,
   upsertVouchers,
 } from '../db.js';
 import { AlertLog, EmailMode } from '../types.js';
@@ -22,6 +23,7 @@ export interface ScanCycleResult {
   inserted: number;
   updated: number;
   autoSavedCount: number;
+  reconciledExhausted: number;
   adapterErrors: Array<{ source: string; message: string }>;
   alertsTriggered: AlertLog[];
 }
@@ -105,6 +107,7 @@ export async function runScanCycle(
 ): Promise<ScanCycleResult> {
   const { vouchers, errors } = await fetchAllAdapters(config, db, now);
   const upsertRes = upsertVouchers(db, vouchers, now);
+  const reconcileRes = reconcileMissingSourceVouchers(db, upsertRes.seenFingerprintsBySource, now);
   const saveRes = runAutoSaveForCurrentRules(db, now);
   const alertsTriggered = await runDetectionAndNotify(db, config, now);
 
@@ -114,6 +117,7 @@ export async function runScanCycle(
     inserted: upsertRes.inserted,
     updated: upsertRes.updated,
     autoSavedCount: saveRes.autoSavedCount,
+    reconciledExhausted: reconcileRes.markedExhausted,
     adapterErrors: errors,
     alertsTriggered,
   };

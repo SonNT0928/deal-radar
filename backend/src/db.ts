@@ -5,6 +5,7 @@ import {
   AlertLog,
   AlertRule,
   AlertType,
+  AvailabilityStatus,
   ClaimStatus,
   CustomFeed,
   EmailMode,
@@ -146,6 +147,11 @@ export function initDatabase(dbPath: string, seedOrEmail: string | InitialRuleSe
   ensureColumnExists(db, 'vouchers', 'hot_score', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumnExists(db, 'vouchers', 'hot_tier', "TEXT NOT NULL DEFAULT 'NORMAL'");
   ensureColumnExists(db, 'vouchers', 'hot_reasons', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumnExists(db, 'vouchers', 'availability_status', "TEXT NOT NULL DEFAULT 'active'");
+  ensureColumnExists(db, 'vouchers', 'missed_scans', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumnExists(db, 'vouchers', 'verified_working_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumnExists(db, 'vouchers', 'reported_exhausted_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumnExists(db, 'vouchers', 'last_verified_at', 'TEXT');
 
   ensureColumnExists(db, 'alert_rules', 'auto_save_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumnExists(db, 'alert_rules', 'auto_save_min_score', 'INTEGER NOT NULL DEFAULT 70');
@@ -188,12 +194,28 @@ export function initDatabase(dbPath: string, seedOrEmail: string | InitialRuleSe
   };
 }
 
-function mapVoucherRow(row: Record<string, unknown>): Voucher {
+function mapVoucherRow(row: Record<string, unknown>, now: Date = new Date()): Voucher {
   let hotReasons: string[] = [];
   try {
     hotReasons = JSON.parse(String(row.hot_reasons || '[]'));
   } catch {
     hotReasons = [];
+  }
+
+  let availabilityStatus = String(row.availability_status || 'active') as AvailabilityStatus;
+  const isFlashHour = Boolean(row.is_flash_hour);
+  const startsAtStr = String(row.starts_at);
+  const remainingRatio = row.remaining_ratio === null ? null : Number(row.remaining_ratio);
+
+  if (availabilityStatus === 'active') {
+    const startsMs = new Date(startsAtStr).getTime();
+    const elapsedAfterStartMs = now.getTime() - startsMs;
+    if (
+      (isFlashHour && Number.isFinite(startsMs) && elapsedAfterStartMs > 15 * 60 * 1000) ||
+      (remainingRatio !== null && remainingRatio <= 0.12)
+    ) {
+      availabilityStatus = 'likely_exhausted';
+    }
   }
 
   return {
@@ -210,12 +232,12 @@ function mapVoucherRow(row: Record<string, unknown>): Voucher {
     affiliateUrl: String(row.affiliate_url),
     sourceName: String(row.source_name),
     isDemo: Boolean(row.is_demo),
-    isFlashHour: Boolean(row.is_flash_hour),
+    isFlashHour,
     flashSlot: row.flash_slot === null ? null : String(row.flash_slot),
     isSpecialSaleDay: Boolean(row.is_special_sale_day),
-    startsAt: String(row.starts_at),
+    startsAt: startsAtStr,
     expiresAt: String(row.expires_at),
-    remainingRatio: row.remaining_ratio === null ? null : Number(row.remaining_ratio),
+    remainingRatio,
     fingerprint: String(row.fingerprint),
     firstSeenAt: String(row.first_seen_at),
     lastSeenAt: String(row.last_seen_at),
@@ -224,6 +246,11 @@ function mapVoucherRow(row: Record<string, unknown>): Voucher {
     hotTier: String(row.hot_tier || 'NORMAL') as HotTier,
     hotReasons,
     savedStatus: row.saved_status ? (String(row.saved_status) as ClaimStatus) : null,
+    availabilityStatus,
+    missedScans: Number(row.missed_scans ?? 0),
+    verifiedWorkingCount: Number(row.verified_working_count ?? 0),
+    reportedExhaustedCount: Number(row.reported_exhausted_count ?? 0),
+    lastVerifiedAt: row.last_verified_at ? String(row.last_verified_at) : null,
   };
 }
 
@@ -231,11 +258,16 @@ export function upsertVouchers(
   db: DatabaseSync,
   items: IncomingVoucher[],
   now: Date = new Date()
-): { inserted: number; updated: number; totalProcessed: number } {
+): {
+  inserted: number;
+  updated: number;
+  totalProcessed: number;
+  seenFingerprintsBySource: Record<string, string[]>;
+} {
   const nowIso = now.toISOString();
   const specialInfo = isSpecialSaleDay(now);
 
-  const selectStmt = db.prepare('SELECT id, is_special_sale_day FROM vouchers WHERE fingerprint = ?');
+  const selectStmt = db.prepare('SELECT id, is_special_sale_day, availability_status FROM vouchers WHERE fingerprint = ?');
   const insertStmt = db.prepare(`
     INSERT INTO vouchers (
       external_id, platform, code, title, description, discount_percent,
@@ -243,8 +275,8 @@ export function upsertVouchers(
       is_demo, is_flash_hour, flash_slot, is_special_sale_day,
       starts_at, expires_at, remaining_ratio, fingerprint,
       first_seen_at, last_seen_at, notified_email,
-      hot_score, hot_tier, hot_reasons
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+      hot_score, hot_tier, hot_reasons, availability_status, missed_scans
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'active', 0)
   `);
   const updateStmt = db.prepare(`
     UPDATE vouchers SET
@@ -258,12 +290,15 @@ export function upsertVouchers(
       last_seen_at = ?,
       hot_score = ?,
       hot_tier = ?,
-      hot_reasons = ?
+      hot_reasons = ?,
+      missed_scans = 0,
+      availability_status = ?
     WHERE id = ?
   `);
 
   let inserted = 0;
   let updated = 0;
+  const seenFingerprintsBySource: Record<string, string[]> = {};
 
   for (const item of items) {
     const fingerprint = computeVoucherFingerprint({
@@ -274,7 +309,14 @@ export function upsertVouchers(
       startsAt: item.startsAt,
     });
 
-    const existing = selectStmt.get(fingerprint) as { id: number; is_special_sale_day: number } | undefined;
+    if (!seenFingerprintsBySource[item.sourceName]) {
+      seenFingerprintsBySource[item.sourceName] = [];
+    }
+    seenFingerprintsBySource[item.sourceName].push(fingerprint);
+
+    const existing = selectStmt.get(fingerprint) as
+      | { id: number; is_special_sale_day: number; availability_status: string }
+      | undefined;
     const isSpecialFlag = existing ? Boolean(existing.is_special_sale_day) : specialInfo.isSpecial;
     const scored = scoreVoucher({
       discountPercent: Math.round(item.discountPercent),
@@ -286,6 +328,10 @@ export function upsertVouchers(
     });
 
     if (existing) {
+      const nextAvailability =
+        existing.availability_status === 'likely_exhausted'
+          ? 'active'
+          : existing.availability_status || 'active';
       updateStmt.run(
         item.title,
         item.description,
@@ -298,6 +344,7 @@ export function upsertVouchers(
         scored.score,
         scored.tier,
         JSON.stringify(scored.reasons),
+        nextAvailability,
         existing.id
       );
       updated += 1;
@@ -332,7 +379,92 @@ export function upsertVouchers(
     }
   }
 
-  return { inserted, updated, totalProcessed: items.length };
+  return { inserted, updated, totalProcessed: items.length, seenFingerprintsBySource };
+}
+
+export function reconcileMissingSourceVouchers(
+  db: DatabaseSync,
+  seenFingerprintsBySource: Record<string, string[]>,
+  now: Date = new Date()
+): { markedLikelyExhausted: number; markedExhausted: number } {
+  let markedLikelyExhausted = 0;
+  let markedExhausted = 0;
+  const nowIso = now.toISOString();
+
+  for (const [sourceName, fps] of Object.entries(seenFingerprintsBySource)) {
+    if (fps.length === 0) continue;
+    const placeholders = fps.map(() => '?').join(', ');
+    const missingRows = db
+      .prepare(
+        `SELECT id, missed_scans, availability_status
+         FROM vouchers
+         WHERE source_name = ?
+           AND expires_at > ?
+           AND availability_status != 'exhausted'
+           AND fingerprint NOT IN (${placeholders})`
+      )
+      .all(sourceName, nowIso, ...fps) as Array<{
+      id: number;
+      missed_scans: number;
+      availability_status: string;
+    }>;
+
+    for (const row of missingRows) {
+      const nextMiss = Number(row.missed_scans ?? 0) + 1;
+      const nextStatus: AvailabilityStatus = nextMiss >= 2 ? 'exhausted' : 'likely_exhausted';
+      db.prepare('UPDATE vouchers SET missed_scans = ?, availability_status = ? WHERE id = ?').run(
+        nextMiss,
+        nextStatus,
+        row.id
+      );
+      if (nextStatus === 'exhausted') markedExhausted += 1;
+      else markedLikelyExhausted += 1;
+    }
+  }
+
+  return { markedLikelyExhausted, markedExhausted };
+}
+
+export function reportVoucherFeedback(
+  db: DatabaseSync,
+  voucherId: number,
+  status: 'working' | 'exhausted',
+  now: Date = new Date()
+): Voucher | null {
+  const existing = db.prepare('SELECT id FROM vouchers WHERE id = ?').get(voucherId) as
+    | { id: number }
+    | undefined;
+  if (!existing) return null;
+
+  const nowIso = now.toISOString();
+  if (status === 'working') {
+    db.prepare(
+      `UPDATE vouchers
+       SET verified_working_count = verified_working_count + 1,
+           availability_status = 'verified_working',
+           missed_scans = 0,
+           last_verified_at = ?
+       WHERE id = ?`
+    ).run(nowIso, voucherId);
+  } else {
+    db.prepare(
+      `UPDATE vouchers
+       SET reported_exhausted_count = reported_exhausted_count + 1,
+           availability_status = 'exhausted',
+           last_verified_at = ?
+       WHERE id = ?`
+    ).run(nowIso, voucherId);
+  }
+
+  const row = db
+    .prepare(
+      `SELECT v.*, sv.claim_status AS saved_status
+       FROM vouchers v
+       LEFT JOIN saved_vouchers sv ON sv.voucher_id = v.id
+       WHERE v.id = ?`
+    )
+    .get(voucherId) as Record<string, unknown>;
+  return mapVoucherRow(row, now);
 }
 
 export interface VoucherQuery {
@@ -342,6 +474,8 @@ export interface VoucherQuery {
   onlyHot?: boolean;
   minHotScore?: number;
   onlyNormalDaySurge?: boolean;
+  hideDemo?: boolean;
+  includeExhausted?: boolean;
   search?: string;
   limit?: number;
   includeExpired?: boolean;
@@ -354,6 +488,12 @@ export function listVouchers(db: DatabaseSync, query: VoucherQuery = {}, now: Da
   if (!query.includeExpired) {
     conditions.push('v.expires_at > ?');
     params.push(now.toISOString());
+  }
+  if (!query.includeExhausted) {
+    conditions.push("v.availability_status != 'exhausted'");
+  }
+  if (query.hideDemo) {
+    conditions.push('v.is_demo = 0');
   }
   if (query.platform && query.platform !== 'all') {
     conditions.push('v.platform = ?');
@@ -397,19 +537,21 @@ export function listVouchers(db: DatabaseSync, query: VoucherQuery = {}, now: Da
     )
     .all(...params) as Array<Record<string, unknown>>;
 
-  return rows.map(mapVoucherRow);
+  return rows.map((r) => mapVoucherRow(r, now));
 }
 
 export function getUnnotifiedActiveVouchers(db: DatabaseSync, now: Date = new Date()): Voucher[] {
   const rows = db
     .prepare(
       `SELECT * FROM vouchers
-       WHERE notified_email = 0 AND expires_at > ?
+       WHERE notified_email = 0
+         AND expires_at > ?
+         AND availability_status != 'exhausted'
        ORDER BY discount_percent DESC, first_seen_at DESC`
     )
     .all(now.toISOString()) as Array<Record<string, unknown>>;
 
-  return rows.map(mapVoucherRow);
+  return rows.map((r) => mapVoucherRow(r, now));
 }
 
 export function markVouchersNotified(db: DatabaseSync, voucherIds: number[]): void {
@@ -645,29 +787,13 @@ export function autoSaveHotVouchers(
   return quickSaveAllHot(db, rules.autoSaveMinScore, rules.platforms, rules.accountLabel, now, 'auto');
 }
 
-export function quickSaveAllHot(
+function insertVaultCandidates(
   db: DatabaseSync,
-  minScore: number,
-  platforms: Platform[],
+  candidates: Array<{ id: number; hot_score: number }>,
   accountLabel: string,
-  now: Date = new Date(),
-  saveMode: SaveMode = 'peak_quick'
+  now: Date,
+  saveMode: SaveMode
 ): { autoSavedCount: number; savedVoucherIds: number[] } {
-  if (platforms.length === 0) return { autoSavedCount: 0, savedVoucherIds: [] };
-
-  const placeholders = platforms.map(() => '?').join(', ');
-  const candidates = db
-    .prepare(
-      `SELECT v.id, v.hot_score
-       FROM vouchers v
-       LEFT JOIN saved_vouchers sv ON sv.voucher_id = v.id
-       WHERE sv.id IS NULL
-         AND v.expires_at > ?
-         AND v.hot_score >= ?
-         AND v.platform IN (${placeholders})`
-    )
-    .all(now.toISOString(), minScore, ...platforms) as Array<{ id: number; hot_score: number }>;
-
   if (candidates.length === 0) {
     return { autoSavedCount: 0, savedVoucherIds: [] };
   }
@@ -688,6 +814,59 @@ export function quickSaveAllHot(
   }
 
   return { autoSavedCount: savedIds.length, savedVoucherIds: savedIds };
+}
+
+export function quickSaveAllHot(
+  db: DatabaseSync,
+  minScore: number,
+  platforms: Platform[],
+  accountLabel: string,
+  now: Date = new Date(),
+  saveMode: SaveMode = 'peak_quick'
+): { autoSavedCount: number; savedVoucherIds: number[] } {
+  if (platforms.length === 0) return { autoSavedCount: 0, savedVoucherIds: [] };
+
+  const placeholders = platforms.map(() => '?').join(', ');
+  const candidates = db
+    .prepare(
+      `SELECT v.id, v.hot_score
+       FROM vouchers v
+       LEFT JOIN saved_vouchers sv ON sv.voucher_id = v.id
+       WHERE sv.id IS NULL
+         AND v.expires_at > ?
+         AND v.availability_status != 'exhausted'
+         AND v.hot_score >= ?
+         AND v.platform IN (${placeholders})`
+    )
+    .all(now.toISOString(), minScore, ...platforms) as Array<{ id: number; hot_score: number }>;
+
+  return insertVaultCandidates(db, candidates, accountLabel, now, saveMode);
+}
+
+export function quickSaveVoucherIds(
+  db: DatabaseSync,
+  voucherIds: number[],
+  accountLabel: string,
+  now: Date = new Date(),
+  saveMode: SaveMode = 'peak_quick'
+): { autoSavedCount: number; savedVoucherIds: number[] } {
+  const uniqueIds = [...new Set(voucherIds.filter((id) => Number.isInteger(id) && id > 0))].slice(0, 200);
+  if (uniqueIds.length === 0) return { autoSavedCount: 0, savedVoucherIds: [] };
+
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+  const candidates = db
+    .prepare(
+      `SELECT v.id, v.hot_score
+       FROM vouchers v
+       LEFT JOIN saved_vouchers sv ON sv.voucher_id = v.id
+       WHERE sv.id IS NULL
+         AND v.expires_at > ?
+         AND v.availability_status != 'exhausted'
+         AND v.id IN (${placeholders})`
+    )
+    .all(now.toISOString(), ...uniqueIds) as Array<{ id: number; hot_score: number }>;
+
+  return insertVaultCandidates(db, candidates, accountLabel, now, saveMode);
 }
 
 export function saveVoucherToVault(
@@ -735,13 +914,14 @@ export function removeSavedVoucher(db: DatabaseSync, voucherId: number): boolean
   return Number(res.changes) > 0;
 }
 
-export function getVaultStats(db: DatabaseSync, now: Date = new Date()): VaultStats {
+export function getVaultStats(db: DatabaseSync, now: Date = new Date(), hideDemo = false): VaultStats {
+  const demoFilter = hideDemo ? 'AND v.is_demo = 0' : '';
   const rows = db
     .prepare(
       `SELECT sv.claim_status, v.max_discount_vnd
        FROM saved_vouchers sv
        JOIN vouchers v ON v.id = sv.voucher_id
-       WHERE v.expires_at > ?`
+       WHERE v.expires_at > ? AND v.availability_status != 'exhausted' ${demoFilter}`
     )
     .all(now.toISOString()) as Array<{ claim_status: ClaimStatus; max_discount_vnd: number | null }>;
 
@@ -771,11 +951,15 @@ export function getVaultStats(db: DatabaseSync, now: Date = new Date()): VaultSt
 export function listSavedVouchers(
   db: DatabaseSync,
   status: ClaimStatus | 'all' = 'all',
-  now: Date = new Date()
+  now: Date = new Date(),
+  hideDemo = false
 ): { items: SavedVoucherItem[]; stats: VaultStats } {
-  const conditions = ['v.expires_at > ?'];
+  const conditions = ['v.expires_at > ?', "v.availability_status != 'exhausted'"];
   const params: Array<string | number> = [now.toISOString()];
 
+  if (hideDemo) {
+    conditions.push('v.is_demo = 0');
+  }
   if (status !== 'all') {
     conditions.push('sv.claim_status = ?');
     params.push(status);
@@ -796,7 +980,7 @@ export function listSavedVouchers(
     .all(...params) as Array<Record<string, unknown>>;
 
   const items: SavedVoucherItem[] = rows.map((row) => ({
-    ...mapVoucherRow(row),
+    ...mapVoucherRow(row, now),
     saveMode: String(row.save_mode) as SaveMode,
     claimStatus: String(row.claim_status) as ClaimStatus,
     savedAt: String(row.saved_at),
@@ -806,7 +990,7 @@ export function listSavedVouchers(
 
   return {
     items,
-    stats: getVaultStats(db, now),
+    stats: getVaultStats(db, now, hideDemo),
   };
 }
 

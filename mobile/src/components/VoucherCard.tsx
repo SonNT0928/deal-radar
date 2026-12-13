@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
@@ -7,6 +7,7 @@ import { scheduleFlashReminder } from '../services/notifications';
 import { claimVoucherOneTap } from '../services/platformLinks';
 import { COLORS, PLATFORM_STYLES, formatVndShort } from '../theme';
 import { ClaimStatus, HotTier, Voucher } from '../types';
+import { showNotice } from '../utils/notifyUi';
 
 interface Props {
   voucher: Voucher;
@@ -26,6 +27,10 @@ export const VoucherCard: React.FC<Props> = ({ voucher, peakMode = false, onSave
   const [localSavedStatus, setLocalSavedStatus] = useState<ClaimStatus | null | undefined>(
     voucher.savedStatus
   );
+
+  useEffect(() => {
+    setLocalSavedStatus(voucher.savedStatus);
+  }, [voucher.savedStatus]);
   const pStyle = PLATFORM_STYLES[voucher.platform] ?? PLATFORM_STYLES.other;
   const currentSaved = localSavedStatus !== undefined ? localSavedStatus : voucher.savedStatus;
   const hotMeta = HOT_BADGE_MAP[voucher.hotTier];
@@ -79,6 +84,20 @@ export const VoucherCard: React.FC<Props> = ({ voucher, peakMode = false, onSave
       Alert.alert('Đã đặt lịch nhắc', `Sẽ báo lúc ${hh}:${mm} trước khi hết lượt.`);
     } else {
       Alert.alert('Thông báo', res.reason ?? 'Không thể đặt lịch nhắc.');
+    }
+  };
+
+  const handleFeedback = async (status: 'working' | 'exhausted') => {
+    try {
+      await api.reportVoucherFeedback(voucher.id, status);
+      onSavedChange?.();
+      if (status === 'working') {
+        showNotice('Cảm ơn bạn', `Đã xác nhận mã ${voucher.code} còn dùng được!`);
+      } else {
+        showNotice('Đã ẩn mã hết lượt', `Mã ${voucher.code} đã được đánh dấu hết lượt và ẩn khỏi danh sách.`);
+      }
+    } catch (err) {
+      showNotice('Lỗi', err instanceof Error ? err.message : 'Không gửi được phản hồi');
     }
   };
 
@@ -169,6 +188,38 @@ export const VoucherCard: React.FC<Props> = ({ voucher, peakMode = false, onSave
         <Text style={styles.metaText}>Hạn: {expText}</Text>
       </View>
 
+      {(() => {
+        const avail = voucher.availabilityStatus ?? 'active';
+        const seenMin = Math.max(
+          0,
+          Math.floor((Date.now() - new Date(voucher.lastSeenAt).getTime()) / 60_000)
+        );
+        const remainText =
+          voucher.remainingRatio !== null && voucher.remainingRatio !== undefined
+            ? ` • Còn ~${Math.round(voucher.remainingRatio * 100)}%`
+            : '';
+        const statusBg =
+          avail === 'likely_exhausted'
+            ? COLORS.goldSoft
+            : avail === 'verified_working'
+              ? COLORS.successSoft
+              : '#ECFDF5';
+        const statusColor =
+          avail === 'likely_exhausted' ? COLORS.gold : COLORS.success;
+        const statusLabel =
+          avail === 'verified_working'
+            ? `🟢 Đã xác nhận còn lượt (✓${voucher.verifiedWorkingCount ?? 1})${remainText}`
+            : avail === 'likely_exhausted'
+              ? `🟡 Sắp hết / có thể đã hết${remainText}`
+              : `🟢 Còn hạn • Quét ${seenMin}p trước${remainText}`;
+
+        return (
+          <View style={[styles.freshnessStrip, { backgroundColor: statusBg }]}>
+            <Text style={[styles.freshnessText, { color: statusColor }]}>{statusLabel}</Text>
+          </View>
+        );
+      })()}
+
       <View style={styles.codeBox}>
         <View>
           <Text style={styles.codeLabel}>MÃ GIẢM GIÁ ({voucher.sourceName})</Text>
@@ -214,6 +265,15 @@ export const VoucherCard: React.FC<Props> = ({ voucher, peakMode = false, onSave
         </Pressable>
         <Pressable onPress={handleRemind} style={styles.iconOnlyBtn}>
           <Ionicons name="notifications-outline" size={16} color={COLORS.textPrimary} />
+        </Pressable>
+      </View>
+
+      <View style={styles.feedbackRow}>
+        <Pressable onPress={() => void handleFeedback('working')} style={styles.feedbackBtn}>
+          <Text style={[styles.feedbackText, { color: COLORS.success }]}>✅ Dùng được</Text>
+        </Pressable>
+        <Pressable onPress={() => void handleFeedback('exhausted')} style={styles.feedbackBtn}>
+          <Text style={[styles.feedbackText, { color: COLORS.danger }]}>❌ Báo hết lượt</Text>
         </Pressable>
       </View>
     </View>
@@ -403,5 +463,35 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: COLORS.textSecondary,
     fontWeight: '600',
+  },
+  freshnessStrip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    marginBottom: 8,
+  },
+  freshnessText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  feedbackRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    gap: 8,
+  },
+  feedbackBtn: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  feedbackText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
 });

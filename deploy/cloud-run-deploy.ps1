@@ -10,6 +10,18 @@
 
 $ErrorActionPreference = "Stop"
 
+function Test-SchedulerJobExists {
+  param([string]$JobName, [string]$Location)
+  $prevPref = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    & gcloud scheduler jobs describe $JobName --location $Location --quiet 2>$null | Out-Null
+    return ($LASTEXITCODE -eq 0)
+  } finally {
+    $ErrorActionPreference = $prevPref
+  }
+}
+
 if (-not (Get-Command gcloud -ErrorAction SilentlyContinue)) {
   Write-Error "Chưa cài Google Cloud CLI (gcloud). Tải tại: https://cloud.google.com/sdk/docs/install"
   exit 1
@@ -55,8 +67,7 @@ Write-Host "[4/4] Tạo lịch quét tự động 24/7 trên Google Cloud Schedu
 $ScanUrl = "$ServiceUrl/api/cron/scan"
 
 $RegularJob = "$ServiceName-regular-10m"
-gcloud scheduler jobs describe $RegularJob --location $Region 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) {
+if (Test-SchedulerJobExists -JobName $RegularJob -Location $Region) {
   gcloud scheduler jobs update http $RegularJob `
     --location $Region `
     --schedule "*/10 * * * *" `
@@ -73,10 +84,10 @@ if ($LASTEXITCODE -eq 0) {
     --http-method POST `
     --headers "x-cron-secret=$CronSecret"
 }
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $FlashJob = "$ServiceName-flash-hours"
-gcloud scheduler jobs describe $FlashJob --location $Region 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) {
+if (Test-SchedulerJobExists -JobName $FlashJob -Location $Region) {
   gcloud scheduler jobs update http $FlashJob `
     --location $Region `
     --schedule "55,58 8,11,14,17,19,20,21,23 * * *" `
@@ -93,6 +104,7 @@ if ($LASTEXITCODE -eq 0) {
     --http-method POST `
     --headers "x-cron-secret=$CronSecret"
 }
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host ""
 Write-Host "HOÀN TẤT! Dán URL này vào tab Cài Đặt trên App điện thoại:" -ForegroundColor Green

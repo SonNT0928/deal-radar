@@ -173,6 +173,7 @@ export const api = {
     minDiscount?: number;
     onlyFlash?: boolean;
     onlyHot?: boolean;
+    hideDemo?: boolean;
     search?: string;
   }) => {
     const qs = new URLSearchParams();
@@ -180,6 +181,7 @@ export const api = {
     if (params.minDiscount && params.minDiscount > 0) qs.set('minDiscount', String(params.minDiscount));
     if (params.onlyFlash) qs.set('onlyFlash', 'true');
     if (params.onlyHot) qs.set('onlyHot', 'true');
+    if (params.hideDemo) qs.set('hideDemo', 'true');
     if (params.search && params.search.trim()) qs.set('search', params.search.trim());
     const qStr = qs.toString();
     return requestJson<{ count: number; vouchers: Voucher[] }>(`/api/vouchers${qStr ? `?${qStr}` : ''}`);
@@ -232,8 +234,14 @@ export const api = {
       body: JSON.stringify({ token, platform }),
     }),
 
-  getVault: (status: ClaimStatus | 'all' = 'all') =>
-    requestJson<VaultResponse>(`/api/vault?status=${status}`),
+  getVault: (status: ClaimStatus | 'all' = 'all', hideDemo = false) =>
+    requestJson<VaultResponse>(`/api/vault?status=${status}${hideDemo ? '&hideDemo=true' : ''}`),
+
+  reportVoucherFeedback: (voucherId: number, status: 'working' | 'exhausted') =>
+    requestJson<{ ok: boolean; voucher: Voucher }>(`/api/vouchers/${voucherId}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    }),
 
   saveToVault: (voucherId: number, saveMode: SaveMode = 'manual') =>
     requestJson<{ ok: boolean; saved: boolean; stats: VaultStats }>('/api/vault/save', {
@@ -241,11 +249,18 @@ export const api = {
       body: JSON.stringify({ voucherId, saveMode }),
     }),
 
-  quickSaveAllHot: (minScore?: number) =>
-    requestJson<{ autoSavedCount: number; stats: VaultStats }>('/api/vault/quick-save-all', {
+  quickSaveAllHot: (options?: number | { minScore?: number; voucherIds?: number[] }) => {
+    const body =
+      typeof options === 'number'
+        ? { minScore: options }
+        : options
+          ? options
+          : {};
+    return requestJson<{ autoSavedCount: number; stats: VaultStats }>('/api/vault/quick-save-all', {
       method: 'POST',
-      body: JSON.stringify(minScore !== undefined ? { minScore } : {}),
-    }),
+      body: JSON.stringify(body),
+    });
+  },
 
   updateVaultStatus: (voucherId: number, claimStatus: ClaimStatus) =>
     requestJson<{ ok: boolean; stats: VaultStats }>(`/api/vault/${voucherId}/status`, {
