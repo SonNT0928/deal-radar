@@ -8,11 +8,12 @@ import { FeedScreen } from './src/screens/FeedScreen';
 import { FlashScreen } from './src/screens/FlashScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { VaultScreen } from './src/screens/VaultScreen';
+import { WatchlistScreen } from './src/screens/WatchlistScreen';
 import { api } from './src/services/api';
 import { tryRegisterPushToken } from './src/services/notifications';
 import { COLORS } from './src/theme';
 
-type TabKey = 'feed' | 'flash' | 'vault' | 'alerts' | 'settings';
+type TabKey = 'feed' | 'watchlist' | 'flash' | 'vault' | 'alerts' | 'settings';
 
 const TABS: Array<{
   key: TabKey;
@@ -21,6 +22,7 @@ const TABS: Array<{
   iconActive: keyof typeof Ionicons.glyphMap;
 }> = [
   { key: 'feed', label: 'Săn Mã', icon: 'pricetag-outline', iconActive: 'pricetag' },
+  { key: 'watchlist', label: 'Theo Giá', icon: 'trending-down-outline', iconActive: 'trending-down' },
   { key: 'flash', label: 'Giờ Vàng', icon: 'flash-outline', iconActive: 'flash' },
   { key: 'vault', label: 'Ví Mã', icon: 'wallet-outline', iconActive: 'wallet' },
   { key: 'alerts', label: 'Cảnh Báo', icon: 'mail-outline', iconActive: 'mail' },
@@ -30,12 +32,16 @@ const TABS: Array<{
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('feed');
   const [vaultPending, setVaultPending] = useState<number>(0);
+  const [watchlistDeals, setWatchlistDeals] = useState<number>(0);
 
   useEffect(() => {
     void tryRegisterPushToken();
     void api
       .getHealth()
-      .then((h) => setVaultPending(h.vaultPendingCount))
+      .then((h) => {
+        setVaultPending(h.vaultPendingCount);
+        setWatchlistDeals(h.watchlistDealCount ?? 0);
+      })
       .catch(() => {});
   }, []);
 
@@ -51,6 +57,9 @@ export default function App() {
                 onVaultCountChange={setVaultPending}
               />
             )}
+            {activeTab === 'watchlist' && (
+              <WatchlistScreen onDealCountChange={setWatchlistDeals} />
+            )}
             {activeTab === 'flash' && <FlashScreen />}
             {activeTab === 'vault' && <VaultScreen onVaultCountChange={setVaultPending} />}
             {activeTab === 'alerts' && <AlertsScreen />}
@@ -60,18 +69,28 @@ export default function App() {
           <View style={styles.tabBar}>
             {TABS.map((tab) => {
               const focused = activeTab === tab.key;
-              const showBadge = tab.key === 'vault' && vaultPending > 0;
+              const badgeCount =
+                tab.key === 'vault'
+                  ? vaultPending
+                  : tab.key === 'watchlist'
+                    ? watchlistDeals
+                    : 0;
               return (
                 <Pressable key={tab.key} onPress={() => setActiveTab(tab.key)} style={styles.tabItem}>
                   <View style={styles.iconWrap}>
                     <Ionicons
                       name={focused ? tab.iconActive : tab.icon}
-                      size={22}
+                      size={20}
                       color={focused ? COLORS.primary : COLORS.textMuted}
                     />
-                    {showBadge && (
-                      <View style={styles.badge}>
-                        <Text style={styles.badgeText}>{vaultPending > 99 ? '99+' : vaultPending}</Text>
+                    {badgeCount > 0 && (
+                      <View
+                        style={[
+                          styles.badge,
+                          tab.key === 'watchlist' && { backgroundColor: COLORS.success },
+                        ]}
+                      >
+                        <Text style={styles.badgeText}>{badgeCount > 99 ? '99+' : badgeCount}</Text>
                       </View>
                     )}
                   </View>
@@ -141,7 +160,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   tabLabel: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '600',
     color: COLORS.textMuted,
   },

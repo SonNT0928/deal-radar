@@ -29,8 +29,17 @@ import {
 } from './db.js';
 import { renderAlertEmail } from './services/emailTemplate.js';
 import { sendEmailAlert } from './services/notifier.js';
+import {
+  addWatchedProduct,
+  deleteWatchedProduct,
+  evaluateAndNotifyPriceDrops,
+  listWatchedProducts,
+  recordWatchedPrice,
+  runPriceWatchScan,
+  updateWatchedProduct,
+} from './services/priceWatcherService.js';
 import { runAutoSaveForCurrentRules, runDetectionAndNotify, runScanCycle } from './services/scanService.js';
-import { ClaimStatus, FlashSlotSchedule, IncomingVoucher, Platform, SaveMode } from './types.js';
+import { ClaimStatus, FlashSlotSchedule, IncomingVoucher, Platform, PriceSource, SaveMode } from './types.js';
 import { DEFAULT_FLASH_SLOTS, getIctParts, getSlotBounds, isSpecialSaleDay } from './utils/vnTime.js';
 
 const platformEnum = z.enum(['shopee', 'lazada', 'tiki', 'tiktok', 'other']);
@@ -133,6 +142,10 @@ export function createApp(
     const vaultStats = getVaultStats(db, now);
     const activeSources = getAdapterStatuses(config, db);
     const hasRealSource = activeSources.some((s) => s.configured && !s.isDemo);
+    const watchlistInfo = listWatchedProducts(db, {}, now);
+    const watchlistDealCount = watchlistInfo.items.filter(
+      (i) => i.signal === 'TARGET_REACHED' || i.signal === 'ALL_TIME_LOW' || i.signal === 'REAL_DROP'
+    ).length;
 
     res.json({
       ok: true,
@@ -152,6 +165,8 @@ export function createApp(
       peakModeEnabled: rules.peakModeEnabled,
       vaultPendingCount: vaultStats.pendingClaim,
       vaultTotalCount: vaultStats.totalSaved,
+      watchlistCount: watchlistInfo.summary.total,
+      watchlistDealCount,
     });
   });
 
@@ -521,6 +536,156 @@ export function createApp(
       return;
     }
     upsertPushToken(db, parsed.data.token, parsed.data.platform);
+    res.json({ ok: true });
+  });
+
+  // --- Price Watcher (Watchlist) Routes ---
+  const createWatchlistSchema = z.object({
+    productUrl: z
+      .string()
+      .trim()
+      .url('URL sản phẩm không hợp lệ')
+      .refine((v) => v.startsWith('http://') || v.startsWith('https://'), 'Chỉ hỗ trợ URL http/https'),
+    name: z.string().trim().max(200).optional(),
+    currentPriceVnd: z.number().int().positive().optional(),
+    targetPriceVnd: z.number().int().positive().nullable().optional(),
+    categoryTag: z.string().trim().max(40).default('Quan tâm'),
+  });
+
+  const recordPriceSchema = z.object({
+    priceVnd: z.number().int().min(1000, 'Giá phải từ 1.000đ trở lên'),
+    listPriceVnd: z.number().int().min(1000).nullable().optional(),
+    source: z.enum(['tiki_api', 'custom_json', 'manual']).default('manual'),
+  });
+
+  const updateWatchlistSchema = z.object({
+    name: z.string().trim().min(1).max(200).optional(),
+    targetPriceVnd: z.number().int().positive().nullable().optional(),
+    categoryTag: z.string().trim().min(1).max(40).optional(),
+  });
+
+  app.get('/api/watchlist', (req: Request, res: Response) => {
+    const platformParam = typeof req.query.platform === 'string' ? req.query.platform : 'all';
+    const tag = typeof req.query.tag === 'string' ? req.query.tag : undefined;
+    const data = listWatchedProducts(
+      db,
+      {
+        platform: platformParam as Platform | 'all',
+        tag,
+      },
+      new Date()
+    );
+    res.json({
+      count: data.items.length,
+      ...data,
+    });
+  });
+
+  app.post('/api/watchlist', async (req: Request, res: Response) => {
+    const parsed = createWatchlistSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Dữ liệu sản phẩm không hợp lệ', details: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const result = await addWatchedProduct(db, parsed.data, new Date());
+      res.status(201).json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'DUPLICATE_URL') {
+        res.status(409).json({ error: 'Sản phẩm này đã có trong danh sách theo dõi.' });
+        return;
+      }
+      if (msg === 'PRICE_REQUIRED') {
+        res.status(400).json({
+          error: 'Sàn này chưa hỗ trợ đọc giá tự động. Vui lòng nhập thêm Giá hiện tại (VNĐ) để bắt đầu theo dõi.',
+        });
+        return;
+      }
+      if (msg === 'INVALID_URL') {
+        res.status(400).json({ error: 'URL sản phẩm không hợp lệ.' });
+        return;
+      }
+      res.status(500).json({ error: msg || 'Không thể thêm sản phẩm theo dõi.' });
+    }
+  });
+
+  app.post('/api/watchlist/check-now', async (_req: Request, res: Response) => {
+    try {
+      const scanRes = await runPriceWatchScan(db, config, new Date(), true);
+      res.json({
+        ok: true,
+        checkedCount: scanRes.checkedCount,
+        updatedCount: scanRes.updatedCount,
+        alertTriggered: Boolean(scanRes.alertLog),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Kiểm tra giá thất bại' });
+    }
+  });
+
+  app.post('/api/watchlist/:id/price', async (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID sản phẩm không hợp lệ' });
+      return;
+    }
+    const parsed = recordPriceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Giá ghi nhận không hợp lệ', details: parsed.error.flatten() });
+      return;
+    }
+    const now = new Date();
+    const updated = recordWatchedPrice(
+      db,
+      id,
+      parsed.data.priceVnd,
+      parsed.data.listPriceVnd ?? null,
+      parsed.data.source as PriceSource,
+      now
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Không tìm thấy sản phẩm trong danh sách theo dõi' });
+      return;
+    }
+    const alertLog = await evaluateAndNotifyPriceDrops(db, config, [id], now);
+    const refreshed = listWatchedProducts(db, {}, now).items.find((i) => i.id === id) ?? updated;
+    res.json({
+      item: refreshed,
+      alertTriggered: Boolean(alertLog),
+    });
+  });
+
+  app.patch('/api/watchlist/:id', (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID sản phẩm không hợp lệ' });
+      return;
+    }
+    const parsed = updateWatchlistSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Dữ liệu cập nhật không hợp lệ', details: parsed.error.flatten() });
+      return;
+    }
+    const updated = updateWatchedProduct(db, id, parsed.data, new Date());
+    if (!updated) {
+      res.status(404).json({ error: 'Không tìm thấy sản phẩm trong danh sách theo dõi' });
+      return;
+    }
+    res.json({ item: updated });
+  });
+
+  app.delete('/api/watchlist/:id', (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID sản phẩm không hợp lệ' });
+      return;
+    }
+    const deleted = deleteWatchedProduct(db, id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Không tìm thấy sản phẩm trong danh sách theo dõi' });
+      return;
+    }
     res.json({ ok: true });
   });
 

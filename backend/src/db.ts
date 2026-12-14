@@ -12,6 +12,7 @@ import {
   HotTier,
   IncomingVoucher,
   Platform,
+  PriceSource,
   PushTokenRecord,
   SavedVoucherItem,
   SaveMode,
@@ -142,6 +143,34 @@ export function initDatabase(dbPath: string, seedOrEmail: string | InitialRuleSe
       claimed_at TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_saved_vouchers_status ON saved_vouchers(claim_status);
+
+    CREATE TABLE IF NOT EXISTS watched_products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      product_url TEXT NOT NULL UNIQUE,
+      platform TEXT NOT NULL DEFAULT 'other',
+      category_tag TEXT NOT NULL DEFAULT 'Quan tâm',
+      image_url TEXT,
+      external_product_id TEXT,
+      current_price_vnd INTEGER NOT NULL,
+      target_price_vnd INTEGER,
+      auto_track_mode TEXT NOT NULL DEFAULT 'manual',
+      last_checked_at TEXT,
+      last_alerted_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_watched_platform ON watched_products(platform);
+
+    CREATE TABLE IF NOT EXISTS price_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL REFERENCES watched_products(id) ON DELETE CASCADE,
+      price_vnd INTEGER NOT NULL,
+      list_price_vnd INTEGER,
+      recorded_date TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'manual'
+    );
+    CREATE INDEX IF NOT EXISTS idx_price_history_prod_date ON price_history(product_id, recorded_date DESC, id DESC);
   `);
 
   ensureColumnExists(db, 'vouchers', 'hot_score', 'INTEGER NOT NULL DEFAULT 0');
@@ -994,6 +1023,25 @@ export function listSavedVouchers(
   };
 }
 
+export interface WatchedProductSnapshot {
+  name: string;
+  productUrl: string;
+  platform: Platform;
+  categoryTag: string;
+  imageUrl: string | null;
+  externalProductId: string | null;
+  currentPriceVnd: number;
+  targetPriceVnd: number | null;
+  autoTrackMode: 'tiki_api' | 'manual';
+  history: Array<{
+    priceVnd: number;
+    listPriceVnd: number | null;
+    recordedDate: string;
+    recordedAt: string;
+    source: PriceSource;
+  }>;
+}
+
 export interface StateSnapshot {
   exportedAt: string;
   rules: AlertRule;
@@ -1004,6 +1052,7 @@ export interface StateSnapshot {
     platformHint: Platform;
     enabled: boolean;
   }>;
+  watchedProducts?: WatchedProductSnapshot[];
 }
 
 export function exportStateSnapshot(db: DatabaseSync): StateSnapshot {
@@ -1014,19 +1063,52 @@ export function exportStateSnapshot(db: DatabaseSync): StateSnapshot {
     platformHint: f.platformHint,
     enabled: f.enabled,
   }));
+
+  const watchedRows = db
+    .prepare('SELECT * FROM watched_products ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+
+  const historyStmt = db.prepare(
+    'SELECT price_vnd, list_price_vnd, recorded_date, recorded_at, source FROM price_history WHERE product_id = ? ORDER BY recorded_date ASC, id ASC'
+  );
+
+  const watchedProducts: WatchedProductSnapshot[] = watchedRows.map((r) => {
+    const historyRows = historyStmt.all(Number(r.id)) as Array<Record<string, unknown>>;
+    return {
+      name: String(r.name),
+      productUrl: String(r.product_url),
+      platform: String(r.platform) as Platform,
+      categoryTag: String(r.category_tag ?? 'Quan tâm'),
+      imageUrl: r.image_url === null ? null : String(r.image_url),
+      externalProductId: r.external_product_id === null ? null : String(r.external_product_id),
+      currentPriceVnd: Number(r.current_price_vnd),
+      targetPriceVnd: r.target_price_vnd === null ? null : Number(r.target_price_vnd),
+      autoTrackMode: String(r.auto_track_mode) === 'tiki_api' ? 'tiki_api' : 'manual',
+      history: historyRows.map((h) => ({
+        priceVnd: Number(h.price_vnd),
+        listPriceVnd: h.list_price_vnd === null ? null : Number(h.list_price_vnd),
+        recordedDate: String(h.recorded_date),
+        recordedAt: String(h.recorded_at),
+        source: String(h.source || 'manual') as PriceSource,
+      })),
+    };
+  });
+
   return {
     exportedAt: new Date().toISOString(),
     rules: getAlertRules(db),
     customFeeds: feeds,
+    watchedProducts,
   };
 }
 
 export function importStateSnapshot(
   db: DatabaseSync,
   snapshot: Partial<StateSnapshot>
-): { rules: AlertRule; importedFeeds: number } {
+): { rules: AlertRule; importedFeeds: number; importedWatchedProducts: number } {
   const updatedRules = snapshot.rules ? updateAlertRules(db, snapshot.rules) : getAlertRules(db);
   let importedFeeds = 0;
+  let importedWatchedProducts = 0;
 
   if (Array.isArray(snapshot.customFeeds)) {
     const stmt = db.prepare(
@@ -1048,5 +1130,64 @@ export function importStateSnapshot(
     }
   }
 
-  return { rules: updatedRules, importedFeeds };
+  if (Array.isArray(snapshot.watchedProducts)) {
+    const insertProductStmt = db.prepare(
+      `INSERT OR IGNORE INTO watched_products (
+        name, product_url, platform, category_tag, image_url, external_product_id,
+        current_price_vnd, target_price_vnd, auto_track_mode, last_checked_at, last_alerted_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`
+    );
+    const findProductStmt = db.prepare('SELECT id FROM watched_products WHERE product_url = ?');
+    const existsHistoryStmt = db.prepare(
+      'SELECT 1 FROM price_history WHERE product_id = ? AND recorded_date = ? AND price_vnd = ? LIMIT 1'
+    );
+    const insertHistoryStmt = db.prepare(
+      `INSERT INTO price_history (
+        product_id, price_vnd, list_price_vnd, recorded_date, recorded_at, source
+      ) VALUES (?, ?, ?, ?, ?, ?)`
+    );
+    const nowIso = new Date().toISOString();
+
+    for (const wp of snapshot.watchedProducts) {
+      if (!wp.productUrl || (!wp.productUrl.startsWith('http://') && !wp.productUrl.startsWith('https://'))) {
+        continue;
+      }
+      if (!Number.isFinite(wp.currentPriceVnd) || wp.currentPriceVnd <= 0) {
+        continue;
+      }
+      const res = insertProductStmt.run(
+        wp.name || 'Sản phẩm theo dõi',
+        wp.productUrl,
+        wp.platform || 'other',
+        wp.categoryTag || 'Quan tâm',
+        wp.imageUrl ?? null,
+        wp.externalProductId ?? null,
+        Math.round(wp.currentPriceVnd),
+        wp.targetPriceVnd && wp.targetPriceVnd > 0 ? Math.round(wp.targetPriceVnd) : null,
+        wp.autoTrackMode === 'tiki_api' ? 'tiki_api' : 'manual',
+        nowIso
+      );
+      if (Number(res.changes) > 0) importedWatchedProducts += 1;
+
+      const row = findProductStmt.get(wp.productUrl) as { id: number } | undefined;
+      if (row && Array.isArray(wp.history)) {
+        for (const h of wp.history) {
+          if (!Number.isFinite(h.priceVnd) || h.priceVnd <= 0 || !h.recordedDate) continue;
+          const dup = existsHistoryStmt.get(row.id, h.recordedDate, Math.round(h.priceVnd));
+          if (!dup) {
+            insertHistoryStmt.run(
+              row.id,
+              Math.round(h.priceVnd),
+              h.listPriceVnd && h.listPriceVnd > 0 ? Math.round(h.listPriceVnd) : null,
+              h.recordedDate,
+              h.recordedAt || nowIso,
+              h.source || 'manual'
+            );
+          }
+        }
+      }
+    }
+  }
+
+  return { rules: updatedRules, importedFeeds, importedWatchedProducts };
 }

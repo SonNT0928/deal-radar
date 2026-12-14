@@ -19,6 +19,7 @@ const TYPE_META: Record<AlertType, { label: string; color: string; bg: string }>
   FLASH_HOUR_DROP: { label: '⚡ Giờ vàng nhanh hết', color: '#D97706', bg: '#FEF3C7' },
   MEGA_VOUCHER: { label: '💥 Siêu mã ≥30%', color: '#7C3AED', bg: '#F5F3FF' },
   SPECIAL_DAY_DIGEST: { label: '🎉 Ngày Siêu Sale', color: '#059669', bg: '#ECFDF5' },
+  PRICE_DROP: { label: '📉 Giá chạm đáy', color: '#059669', bg: '#ECFDF5' },
   TEST_EMAIL: { label: '✉️ Email Test', color: '#2563EB', bg: '#EFF6FF' },
 };
 

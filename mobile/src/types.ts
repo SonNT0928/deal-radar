@@ -10,6 +10,7 @@ export type AlertType =
   | 'NORMAL_DAY_SURGE'
   | 'FLASH_HOUR_DROP'
   | 'SPECIAL_DAY_DIGEST'
+  | 'PRICE_DROP'
   | 'TEST_EMAIL';
 
 export type EmailMode = 'resend' | 'gmail_smtp' | 'preview';
@@ -156,4 +157,68 @@ export interface HealthResponse {
   peakModeEnabled: boolean;
   vaultPendingCount: number;
   vaultTotalCount: number;
+  watchlistCount?: number;
+  watchlistDealCount?: number;
+}
+
+export type PriceSignal = 'REAL_DROP' | 'ALL_TIME_LOW' | 'FAKE_SALE_RISK' | 'TARGET_REACHED' | 'STABLE';
+export type PriceSource = 'tiki_api' | 'custom_json' | 'manual';
+
+export interface PriceHistoryPoint {
+  id: number;
+  productId: number;
+  priceVnd: number;
+  listPriceVnd: number | null;
+  recordedDate: string;
+  recordedAt: string;
+  source: PriceSource;
+  deltaVnd: number | null;
+  deltaPercent: number | null;
+}
+
+export interface BestVoucherEstimate {
+  voucherId: number;
+  code: string;
+  title: string;
+  discountPercent: number;
+  estimatedDiscountVnd: number;
+  estimatedFinalPriceVnd: number;
+  affiliateUrl: string;
+}
+
+export interface WatchedProduct {
+  id: number;
+  name: string;
+  productUrl: string;
+  platform: Platform;
+  categoryTag: string;
+  imageUrl: string | null;
+  externalProductId: string | null;
+  currentPriceVnd: number;
+  targetPriceVnd: number | null;
+  lowestPriceVnd: number;
+  highestPriceVnd: number;
+  averagePriceVnd: number;
+  lastChangeVnd: number | null;
+  lastChangePercent: number | null;
+  signal: PriceSignal;
+  signalReason: string;
+  autoTrackMode: 'tiki_api' | 'manual';
+  lastCheckedAt: string | null;
+  lastAlertedAt: string | null;
+  createdAt: string;
+  history: PriceHistoryPoint[];
+  bestVoucher: BestVoucherEstimate | null;
+}
+
+export interface WatchlistResponse {
+  count: number;
+  items: WatchedProduct[];
+  tags: string[];
+  summary: {
+    total: number;
+    realDropCount: number;
+    fakeSaleCount: number;
+    targetReachedCount: number;
+  };
 }

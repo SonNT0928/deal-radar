@@ -12,6 +12,8 @@ import {
   VaultResponse,
   VaultStats,
   Voucher,
+  WatchedProduct,
+  WatchlistResponse,
 } from '../types';
 
 const STORAGE_BASE_URL_KEY = '@dealradar_api_base_url';
@@ -291,4 +293,50 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(patch),
     }),
+
+  getWatchlist: (params?: { platform?: Platform | 'all'; tag?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.platform && params.platform !== 'all') qs.set('platform', params.platform);
+    if (params?.tag && params.tag.trim()) qs.set('tag', params.tag.trim());
+    const qStr = qs.toString();
+    return requestJson<WatchlistResponse>(`/api/watchlist${qStr ? `?${qStr}` : ''}`);
+  },
+
+  addWatchedProduct: (input: {
+    productUrl: string;
+    name?: string;
+    currentPriceVnd?: number;
+    targetPriceVnd?: number | null;
+    categoryTag?: string;
+  }) =>
+    requestJson<{ item: WatchedProduct; autoFetched: boolean }>('/api/watchlist', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  recordWatchedPrice: (id: number, priceVnd: number, listPriceVnd?: number | null) =>
+    requestJson<{ item: WatchedProduct; alertTriggered: boolean }>(`/api/watchlist/${id}/price`, {
+      method: 'POST',
+      body: JSON.stringify({ priceVnd, listPriceVnd }),
+    }),
+
+  updateWatchedProduct: (
+    id: number,
+    patch: { name?: string; targetPriceVnd?: number | null; categoryTag?: string }
+  ) =>
+    requestJson<{ item: WatchedProduct }>(`/api/watchlist/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteWatchedProduct: (id: number) =>
+    requestJson<{ ok: boolean }>(`/api/watchlist/${id}`, {
+      method: 'DELETE',
+    }),
+
+  checkWatchlistNow: () =>
+    requestJson<{ ok: boolean; checkedCount: number; updatedCount: number; alertTriggered: boolean }>(
+      '/api/watchlist/check-now',
+      { method: 'POST' }
+    ),
 };

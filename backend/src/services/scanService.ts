@@ -16,6 +16,7 @@ import { AlertLog, EmailMode } from '../types.js';
 import { evaluateAlerts } from './detector.js';
 import { renderAlertEmail } from './emailTemplate.js';
 import { sendEmailAlert, sendExpoPushAlert } from './notifier.js';
+import { runPriceWatchScan } from './priceWatcherService.js';
 
 export interface ScanCycleResult {
   scannedAt: string;
@@ -110,6 +111,15 @@ export async function runScanCycle(
   const reconcileRes = reconcileMissingSourceVouchers(db, upsertRes.seenFingerprintsBySource, now);
   const saveRes = runAutoSaveForCurrentRules(db, now);
   const alertsTriggered = await runDetectionAndNotify(db, config, now);
+
+  try {
+    const priceWatchRes = await runPriceWatchScan(db, config, now, false);
+    if (priceWatchRes.alertLog) {
+      alertsTriggered.push(priceWatchRes.alertLog);
+    }
+  } catch {
+    // Non-blocking price watch scan
+  }
 
   return {
     scannedAt: now.toISOString(),
