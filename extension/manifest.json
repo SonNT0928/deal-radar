@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "Deal Radar Companion — Săn Giá Thật & Mã Ngon",
+  "version": "1.0.0",
+  "description": "Đọc giá trực tiếp trên trình duyệt (Shopee, Lazada, TikTok, Tiki & mọi web bán hàng) không cần cookie, phát hiện Sale ảo và gợi ý mã giảm giá khớp sàn.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "storage",
+    "tabs",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://dealradar-backend-e3jsrtii4q-as.a.run.app/*",
+    "https://dealradar-backend-08t3.onrender.com/*",
+    "http://localhost:4000/*",
+    "https://shopee.vn/*",
+    "https://*.shopee.vn/*",
+    "https://www.lazada.vn/*",
+    "https://*.lazada.vn/*",
+    "https://tiki.vn/*",
+    "https://shop.tiktok.com/*",
+    "https://*.tiktok.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Deal Radar Companion",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://shopee.vn/*",
+        "https://*.shopee.vn/*",
+        "https://www.lazada.vn/*",
+        "https://*.lazada.vn/*",
+        "https://tiki.vn/*",
+        "https://shop.tiktok.com/*"
+      ],
+      "js": [
+        "domExtractor.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

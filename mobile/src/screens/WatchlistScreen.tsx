@@ -12,6 +12,7 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import * as Linking from 'expo-linking';
 import { Ionicons } from '@expo/vector-icons';
+import { PriceSparkline } from '../components/PriceSparkline';
 import { api } from '../services/api';
 import { COLORS, PLATFORM_STYLES } from '../theme';
 import { AutoTrackMode, PriceSignal, WatchedProduct } from '../types';
@@ -76,6 +77,7 @@ export const WatchlistScreen: React.FC<{
   const [submitting, setSubmitting] = useState(false);
 
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<number, boolean>>({});
+  const [compareOpenIds, setCompareOpenIds] = useState<Record<number, boolean>>({});
   const [recordingId, setRecordingId] = useState<number | null>(null);
   const [quickPriceText, setQuickPriceText] = useState('');
   const [savingPriceId, setSavingPriceId] = useState<number | null>(null);
@@ -491,6 +493,7 @@ export const WatchlistScreen: React.FC<{
             const plat = PLATFORM_STYLES[item.platform] ?? PLATFORM_STYLES.other;
             const sig = SIGNAL_META[item.signal] ?? SIGNAL_META.STABLE;
             const isHistoryOpen = Boolean(expandedHistoryIds[item.id]);
+            const isCompareOpen = Boolean(compareOpenIds[item.id]);
             const isRecording = recordingId === item.id;
 
             const deltaText =
@@ -547,6 +550,15 @@ export const WatchlistScreen: React.FC<{
                     {item.targetPriceVnd ? ` • Mục tiêu: ${formatFullVnd(item.targetPriceVnd)}` : ''}
                   </Text>
                 </View>
+
+                {item.history.length >= 2 && (
+                  <PriceSparkline
+                    history={item.history}
+                    lowestPriceVnd={item.lowestPriceVnd}
+                    highestPriceVnd={item.highestPriceVnd}
+                    targetPriceVnd={item.targetPriceVnd}
+                  />
+                )}
 
                 {item.bestVoucher && (
                   <View style={styles.comboBox}>
@@ -614,6 +626,16 @@ export const WatchlistScreen: React.FC<{
                     <Text style={styles.actionBtnText}>Lịch sử ({item.history.length})</Text>
                   </Pressable>
 
+                  <Pressable
+                    onPress={() =>
+                      setCompareOpenIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                    }
+                    style={styles.actionBtn}
+                  >
+                    <Ionicons name="swap-horizontal-outline" size={14} color={COLORS.gold} />
+                    <Text style={[styles.actionBtnText, { color: COLORS.gold }]}>So giá</Text>
+                  </Pressable>
+
                   <Pressable onPress={() => void Linking.openURL(item.productUrl)} style={styles.actionBtn}>
                     <Ionicons name="open-outline" size={14} color={COLORS.indigo} />
                     <Text style={[styles.actionBtnText, { color: COLORS.indigo }]}>Mở SP</Text>
@@ -626,6 +648,46 @@ export const WatchlistScreen: React.FC<{
                     </Text>
                   </Pressable>
                 </View>
+
+                {isCompareOpen && (
+                  <View style={styles.compareBox}>
+                    <Text style={styles.compareLabel}>So giá nhanh trên các sàn:</Text>
+                    <View style={styles.compareRow}>
+                      {[
+                        {
+                          label: 'Shopee',
+                          url: `https://shopee.vn/search?keyword=${encodeURIComponent(item.name)}`,
+                          color: '#EE4D2D',
+                        },
+                        {
+                          label: 'Lazada',
+                          url: `https://www.lazada.vn/catalog/?q=${encodeURIComponent(item.name)}`,
+                          color: '#0F146D',
+                        },
+                        {
+                          label: 'Tiki',
+                          url: `https://tiki.vn/search?q=${encodeURIComponent(item.name)}`,
+                          color: '#1A94FF',
+                        },
+                        {
+                          label: 'Google',
+                          url: `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(item.name)}`,
+                          color: '#059669',
+                        },
+                      ].map((target) => (
+                        <Pressable
+                          key={target.label}
+                          onPress={() => void Linking.openURL(target.url)}
+                          style={[styles.comparePill, { borderColor: target.color }]}
+                        >
+                          <Text style={[styles.comparePillText, { color: target.color }]}>
+                            {target.label} ↗
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </View>
+                )}
 
                 {isHistoryOpen && (
                   <View style={styles.historyBox}>
@@ -836,6 +898,22 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surfaceMuted,
   },
   actionBtnText: { fontSize: 11, fontWeight: '700', color: COLORS.textSecondary },
+  compareBox: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderRadius: 10,
+    padding: 8,
+    gap: 6,
+  },
+  compareLabel: { fontSize: 11, fontWeight: '700', color: COLORS.textSecondary },
+  compareRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  comparePill: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  comparePillText: { fontSize: 11, fontWeight: '700' },
   historyBox: {
     borderTopWidth: 1,
     borderTopColor: COLORS.border,

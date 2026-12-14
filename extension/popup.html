@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Deal Radar Companion</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Deal Radar Companion</span>
+      </div>
+      <button id="btn-toggle-settings" class="icon-btn" title="Cài đặt Cloud">⚙️</button>
+    </header>
+
+    <section id="settings-panel" class="card hidden">
+      <div class="section-title">Cài đặt kết nối Cloud</div>
+      <label class="label" for="cfg-primary">Cloud #1 (Google Cloud Run / LAN)</label>
+      <input id="cfg-primary" class="input" type="url" />
+
+      <label class="label" for="cfg-backup">Cloud #2 (Render dự phòng)</label>
+      <input id="cfg-backup" class="input" type="url" />
+
+      <label class="checkbox-row">
+        <input id="cfg-passive" type="checkbox" />
+        <span>Tự đồng bộ giá mới khi mở lại trang đã ghim</span>
+      </label>
+
+      <button id="btn-save-settings" class="btn btn-secondary">Lưu cài đặt</button>
+    </section>
+
+    <section id="status-banner" class="banner hidden"></section>
+
+    <section id="main-card" class="card">
+      <div class="badges-row">
+        <span id="platform-badge" class="badge badge-platform">WEB</span>
+        <span id="signal-badge" class="badge hidden"></span>
+      </div>
+
+      <div id="signal-reason" class="reason hidden"></div>
+
+      <div id="chart-wrap" class="chart-wrap hidden">
+        <div id="chart-svg"></div>
+        <div class="stats-grid">
+          <div class="stat-cell">
+            <div id="stat-now" class="stat-val">-</div>
+            <div class="stat-lbl">Hiện tại</div>
+          </div>
+          <div class="stat-cell">
+            <div id="stat-low" class="stat-val stat-green">-</div>
+            <div class="stat-lbl">Đáy</div>
+          </div>
+          <div class="stat-cell">
+            <div id="stat-avg" class="stat-val">-</div>
+            <div class="stat-lbl">Trung bình</div>
+          </div>
+        </div>
+      </div>
+
+      <label class="label" for="field-title">Tên sản phẩm</label>
+      <input id="field-title" class="input" type="text" placeholder="Đang đọc từ trang web..." />
+
+      <div class="two-col">
+        <div>
+          <label class="label" for="field-price">Giá hiện tại (VNĐ)</label>
+          <input id="field-price" class="input" type="text" inputmode="numeric" placeholder="VD: 3799000" />
+        </div>
+        <div>
+          <label class="label" for="field-target">Giá mục tiêu (VNĐ)</label>
+          <input id="field-target" class="input" type="text" inputmode="numeric" placeholder="VD: 3500000" />
+        </div>
+      </div>
+
+      <label class="label">Nhóm sản phẩm</label>
+      <div id="tag-chips" class="chips"></div>
+
+      <button id="btn-primary-action" class="btn btn-primary">📌 Ghim vào Deal Radar</button>
+
+      <div id="voucher-box" class="voucher-box hidden">
+        <div class="voucher-info">
+          <div id="voucher-title" class="voucher-code"></div>
+          <div id="voucher-sub" class="voucher-sub"></div>
+        </div>
+        <button id="btn-copy-voucher" class="btn btn-copy">Copy mã</button>
+      </div>
+
+      <div class="compare-wrap">
+        <div class="compare-lbl">So giá nhanh trên sàn khác:</div>
+        <div class="compare-links">
+          <a id="cmp-shopee" target="_blank" rel="noopener" class="cmp-link">Shopee ↗</a>
+          <a id="cmp-lazada" target="_blank" rel="noopener" class="cmp-link">Lazada ↗</a>
+          <a id="cmp-tiki" target="_blank" rel="noopener" class="cmp-link">Tiki ↗</a>
+          <a id="cmp-google" target="_blank" rel="noopener" class="cmp-link">Google ↗</a>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

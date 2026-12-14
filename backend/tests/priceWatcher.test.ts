@@ -333,6 +333,94 @@ test('extractProductMetaFromUrl decodes slugs across Shopee, Lazada, TikTok, Tik
   const ext = extractProductMetaFromUrl('https://cellphones.com.vn/iphone-16-pro-max.html');
   assert.equal(ext.platform, 'other');
   assert.equal(ext.suggestedName, 'iphone 16 pro max');
+
+  const noisyShopee = extractProductMetaFromUrl(
+    'https://shopee.vn/tai-nghe-sony-i.123.456?sp_atk=abc&xptdk=xyz&utm_source=fb&color=black'
+  );
+  assert.equal(noisyShopee.normalizedUrl, 'https://shopee.vn/tai-nghe-sony-i.123.456?color=black');
+});
+
+test('POST /api/watchlist/match matches canonical URLs, passive syncs DOM price, and previews bestVoucher', async () => {
+  await withTestServer(async (baseUrl, ctx) => {
+    const now = new Date();
+    upsertVouchers(
+      ctx.db,
+      [
+        {
+          externalId: 'sp-match-1',
+          platform: 'shopee',
+          code: 'SHOPEE200K',
+          title: 'Giảm 20% tối đa 200K',
+          description: 'Áp dụng Mobile',
+          discountPercent: 20,
+          maxDiscountVnd: 200_000,
+          minOrderVnd: 500_000,
+          category: 'Công nghệ',
+          affiliateUrl: 'https://shopee.vn/m/ma-giam-gia',
+          sourceName: 'TestFeed',
+          isDemo: false,
+          isFlashHour: false,
+          flashSlot: null,
+          startsAt: new Date(now.getTime() - 3600_000).toISOString(),
+          expiresAt: new Date(now.getTime() + 24 * 3600_000).toISOString(),
+          remainingRatio: 0.7,
+        },
+      ],
+      now
+    );
+
+    // Untracked URL still returns bestVoucher preview
+    const untrackedRes = await fetch(`${baseUrl}/api/watchlist/match`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        productUrl: 'https://shopee.vn/ban-phim-co-i.888.999?sp_atk=ref1',
+        priceVnd: 1_500_000,
+      }),
+    });
+    assert.equal(untrackedRes.status, 200);
+    const untrackedBody = (await untrackedRes.json()) as {
+      matched: boolean;
+      bestVoucher: { code: string; estimatedFinalPriceVnd: number } | null;
+    };
+    assert.equal(untrackedBody.matched, false);
+    assert.equal(untrackedBody.bestVoucher?.code, 'SHOPEE200K');
+    assert.equal(untrackedBody.bestVoucher?.estimatedFinalPriceVnd, 1_300_000);
+
+    // Create item, then match with different tracking query params + passive autoSync drop
+    const createRes = await fetch(`${baseUrl}/api/watchlist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        productUrl: 'https://shopee.vn/loa-bluetooth-i.100.200?sp_atk=orig',
+        name: 'Loa Bluetooth',
+        currentPriceVnd: 2_000_000,
+        targetPriceVnd: 1_750_000,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+
+    const matchedRes = await fetch(`${baseUrl}/api/watchlist/match`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        productUrl: 'https://shopee.vn/loa-bluetooth-i.100.200?sp_atk=other123&utm_source=ads',
+        priceVnd: 1_690_000,
+        autoSync: true,
+      }),
+    });
+    assert.equal(matchedRes.status, 200);
+    const matchedBody = (await matchedRes.json()) as {
+      matched: boolean;
+      alertTriggered: boolean;
+      item: { currentPriceVnd: number; signal: string; history: Array<unknown> } | null;
+    };
+    assert.equal(matchedBody.matched, true);
+    assert.equal(matchedBody.item?.currentPriceVnd, 1_690_000);
+    assert.equal(matchedBody.item?.signal, 'TARGET_REACHED');
+    assert.equal(matchedBody.item?.history.length, 2);
+    assert.equal(matchedBody.alertTriggered, true);
+  });
 });
 
 test('isPublicHttpUrl blocks private/loopback/unsafe targets and allows public web URLs', () => {

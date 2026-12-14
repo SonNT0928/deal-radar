@@ -33,7 +33,10 @@ import {
   addWatchedProduct,
   deleteWatchedProduct,
   evaluateAndNotifyPriceDrops,
+  extractProductMetaFromUrl,
   fetchProductPriceAuto,
+  findBestVoucherForProduct,
+  findWatchedProductByUrl,
   isPublicHttpUrl,
   listWatchedProducts,
   PriceRequiredError,
@@ -564,6 +567,16 @@ export function createApp(
       .refine((v) => isPublicHttpUrl(v), 'Chỉ hỗ trợ URL công khai http/https'),
   });
 
+  const matchWatchlistSchema = z.object({
+    productUrl: z
+      .string()
+      .trim()
+      .url('URL sản phẩm không hợp lệ')
+      .refine((v) => isPublicHttpUrl(v), 'Chỉ hỗ trợ URL công khai http/https'),
+    priceVnd: z.number().int().min(1000).optional(),
+    autoSync: z.boolean().default(false),
+  });
+
   const recordPriceSchema = z.object({
     priceVnd: z.number().int().min(1000, 'Giá phải từ 1.000đ trở lên'),
     listPriceVnd: z.number().int().min(1000).nullable().optional(),
@@ -591,6 +604,42 @@ export function createApp(
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Không kiểm tra được đường dẫn' });
     }
+  });
+
+  app.post('/api/watchlist/match', async (req: Request, res: Response) => {
+    const parsed = matchWatchlistSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Dữ liệu kiểm tra không hợp lệ', details: parsed.error.flatten() });
+      return;
+    }
+
+    const now = new Date();
+    const urlMeta = extractProductMetaFromUrl(parsed.data.productUrl);
+    let item = findWatchedProductByUrl(db, parsed.data.productUrl, now);
+    let alertTriggered = false;
+
+    if (item && parsed.data.autoSync && parsed.data.priceVnd) {
+      const recorded = recordWatchedPrice(db, item.id, parsed.data.priceVnd, null, 'web_meta', now);
+      if (recorded) {
+        item = recorded;
+      }
+      const alertLog = await evaluateAndNotifyPriceDrops(db, config, [item.id], now);
+      alertTriggered = Boolean(alertLog);
+      item = findWatchedProductByUrl(db, parsed.data.productUrl, now) ?? item;
+    }
+
+    const refPrice = item?.currentPriceVnd ?? parsed.data.priceVnd ?? 0;
+    const bestVoucher =
+      item?.bestVoucher ?? (refPrice > 0 ? findBestVoucherForProduct(db, urlMeta.platform, refPrice, now) : null);
+
+    res.json({
+      matched: Boolean(item),
+      item,
+      platform: urlMeta.platform,
+      suggestedName: urlMeta.suggestedName,
+      bestVoucher,
+      alertTriggered,
+    });
   });
 
   app.get('/api/watchlist', (req: Request, res: Response) => {

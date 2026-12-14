@@ -128,6 +128,20 @@ export function extractTikiProductId(rawUrl: string): string | null {
   return null;
 }
 
+const VOLATILE_TRACKING_PARAMS = [
+  'sp_atk',
+  'xptdk',
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_content',
+  'utm_term',
+  'fbclid',
+  'gclid',
+  'ref',
+  'af_siteid',
+];
+
 export function extractProductMetaFromUrl(rawUrl: string): {
   normalizedUrl: string;
   platform: Platform;
@@ -135,12 +149,17 @@ export function extractProductMetaFromUrl(rawUrl: string): {
   suggestedName: string;
 } {
   const unwrapped = unwrapAffiliateUrl(rawUrl.trim());
+  let normalizedUrl = unwrapped;
   const platform = detectPlatformFromUrl(unwrapped);
   let externalProductId: string | null = null;
   let suggestedName = '';
 
   try {
     const parsed = new URL(unwrapped);
+    for (const key of VOLATILE_TRACKING_PARAMS) {
+      parsed.searchParams.delete(key);
+    }
+    normalizedUrl = parsed.toString();
     const pathname = parsed.pathname;
 
     if (platform === 'tiki') {
@@ -202,7 +221,7 @@ export function extractProductMetaFromUrl(rawUrl: string): {
   }
 
   return {
-    normalizedUrl: unwrapped,
+    normalizedUrl,
     platform,
     externalProductId,
     suggestedName,
@@ -865,6 +884,25 @@ export function getWatchedProductById(
   const row = db.prepare('SELECT * FROM watched_products WHERE id = ?').get(id) as
     | Record<string, unknown>
     | undefined;
+  return row ? hydrateWatchedProduct(db, row, now) : null;
+}
+
+export function findWatchedProductByUrl(
+  db: DatabaseSync,
+  rawUrl: string,
+  now: Date = new Date()
+): WatchedProduct | null {
+  const meta = extractProductMetaFromUrl(rawUrl);
+  let row = db
+    .prepare('SELECT * FROM watched_products WHERE product_url = ? LIMIT 1')
+    .get(meta.normalizedUrl) as Record<string, unknown> | undefined;
+
+  if (!row && meta.externalProductId) {
+    row = db
+      .prepare('SELECT * FROM watched_products WHERE platform = ? AND external_product_id = ? LIMIT 1')
+      .get(meta.platform, meta.externalProductId) as Record<string, unknown> | undefined;
+  }
+
   return row ? hydrateWatchedProduct(db, row, now) : null;
 }
 
