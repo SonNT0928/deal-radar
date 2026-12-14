@@ -3,6 +3,7 @@ import { Platform as RNPlatform } from 'react-native';
 import {
   AlertLog,
   AlertRule,
+  AutoTrackMode,
   ClaimStatus,
   CustomFeed,
   FlashSlotSchedule,
@@ -13,6 +14,7 @@ import {
   VaultStats,
   Voucher,
   WatchedProduct,
+  WatchlistInspectResponse,
   WatchlistResponse,
 } from '../types';
 
@@ -302,12 +304,19 @@ export const api = {
     return requestJson<WatchlistResponse>(`/api/watchlist${qStr ? `?${qStr}` : ''}`);
   },
 
+  inspectWatchlistUrl: (productUrl: string) =>
+    requestJson<WatchlistInspectResponse>('/api/watchlist/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ productUrl }),
+    }),
+
   addWatchedProduct: (input: {
     productUrl: string;
     name?: string;
     currentPriceVnd?: number;
     targetPriceVnd?: number | null;
     categoryTag?: string;
+    autoTrackMode?: AutoTrackMode;
   }) =>
     requestJson<{ item: WatchedProduct; autoFetched: boolean }>('/api/watchlist', {
       method: 'POST',

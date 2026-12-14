@@ -5,6 +5,7 @@ import {
   AlertLog,
   AlertRule,
   AlertType,
+  AutoTrackMode,
   AvailabilityStatus,
   ClaimStatus,
   CustomFeed,
@@ -1032,7 +1033,7 @@ export interface WatchedProductSnapshot {
   externalProductId: string | null;
   currentPriceVnd: number;
   targetPriceVnd: number | null;
-  autoTrackMode: 'tiki_api' | 'manual';
+  autoTrackMode: AutoTrackMode;
   history: Array<{
     priceVnd: number;
     listPriceVnd: number | null;
@@ -1040,6 +1041,14 @@ export interface WatchedProductSnapshot {
     recordedAt: string;
     source: PriceSource;
   }>;
+}
+
+function normalizeAutoTrackMode(raw: unknown): AutoTrackMode {
+  const mode = String(raw || '').trim();
+  if (mode === 'tiki_api' || mode === 'accesstrade_api' || mode === 'web_meta') {
+    return mode;
+  }
+  return 'manual';
 }
 
 export interface StateSnapshot {
@@ -1083,7 +1092,7 @@ export function exportStateSnapshot(db: DatabaseSync): StateSnapshot {
       externalProductId: r.external_product_id === null ? null : String(r.external_product_id),
       currentPriceVnd: Number(r.current_price_vnd),
       targetPriceVnd: r.target_price_vnd === null ? null : Number(r.target_price_vnd),
-      autoTrackMode: String(r.auto_track_mode) === 'tiki_api' ? 'tiki_api' : 'manual',
+      autoTrackMode: normalizeAutoTrackMode(r.auto_track_mode),
       history: historyRows.map((h) => ({
         priceVnd: Number(h.price_vnd),
         listPriceVnd: h.list_price_vnd === null ? null : Number(h.list_price_vnd),
@@ -1164,7 +1173,7 @@ export function importStateSnapshot(
         wp.externalProductId ?? null,
         Math.round(wp.currentPriceVnd),
         wp.targetPriceVnd && wp.targetPriceVnd > 0 ? Math.round(wp.targetPriceVnd) : null,
-        wp.autoTrackMode === 'tiki_api' ? 'tiki_api' : 'manual',
+        normalizeAutoTrackMode(wp.autoTrackMode),
         nowIso
       );
       if (Number(res.changes) > 0) importedWatchedProducts += 1;

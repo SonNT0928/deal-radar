@@ -33,7 +33,10 @@ import {
   addWatchedProduct,
   deleteWatchedProduct,
   evaluateAndNotifyPriceDrops,
+  fetchProductPriceAuto,
+  isPublicHttpUrl,
   listWatchedProducts,
+  PriceRequiredError,
   recordWatchedPrice,
   runPriceWatchScan,
   updateWatchedProduct,
@@ -545,23 +548,49 @@ export function createApp(
       .string()
       .trim()
       .url('URL sản phẩm không hợp lệ')
-      .refine((v) => v.startsWith('http://') || v.startsWith('https://'), 'Chỉ hỗ trợ URL http/https'),
+      .refine((v) => isPublicHttpUrl(v), 'Chỉ hỗ trợ URL công khai http/https'),
     name: z.string().trim().max(200).optional(),
     currentPriceVnd: z.number().int().positive().optional(),
     targetPriceVnd: z.number().int().positive().nullable().optional(),
     categoryTag: z.string().trim().max(40).default('Quan tâm'),
+    autoTrackMode: z.enum(['tiki_api', 'accesstrade_api', 'web_meta', 'manual']).optional(),
+  });
+
+  const inspectWatchlistSchema = z.object({
+    productUrl: z
+      .string()
+      .trim()
+      .url('URL sản phẩm không hợp lệ')
+      .refine((v) => isPublicHttpUrl(v), 'Chỉ hỗ trợ URL công khai http/https'),
   });
 
   const recordPriceSchema = z.object({
     priceVnd: z.number().int().min(1000, 'Giá phải từ 1.000đ trở lên'),
     listPriceVnd: z.number().int().min(1000).nullable().optional(),
-    source: z.enum(['tiki_api', 'custom_json', 'manual']).default('manual'),
+    source: z.enum(['tiki_api', 'accesstrade_api', 'web_meta', 'custom_json', 'manual']).default('manual'),
   });
 
   const updateWatchlistSchema = z.object({
     name: z.string().trim().min(1).max(200).optional(),
     targetPriceVnd: z.number().int().positive().nullable().optional(),
     categoryTag: z.string().trim().min(1).max(40).optional(),
+  });
+
+  app.post('/api/watchlist/inspect', async (req: Request, res: Response) => {
+    const parsed = inspectWatchlistSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'URL sản phẩm không hợp lệ', details: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const inspected = await fetchProductPriceAuto(parsed.data.productUrl, config);
+      res.json({
+        ...inspected,
+        autoFetched: Boolean(inspected.priceVnd),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Không kiểm tra được đường dẫn' });
+    }
   });
 
   app.get('/api/watchlist', (req: Request, res: Response) => {
@@ -588,9 +617,18 @@ export function createApp(
       return;
     }
     try {
-      const result = await addWatchedProduct(db, parsed.data, new Date());
+      const result = await addWatchedProduct(db, parsed.data, config, new Date());
       res.status(201).json(result);
     } catch (err) {
+      if (err instanceof PriceRequiredError) {
+        res.status(400).json({
+          error:
+            'Sàn hoặc trang này ẩn giá với máy chủ Cloud để chống bot. Đã gợi ý tên từ link — bạn chỉ cần nhập Giá hiện tại (VNĐ) để bắt đầu theo dõi.',
+          suggestedName: err.suggestedName,
+          platform: err.platform,
+        });
+        return;
+      }
       const msg = err instanceof Error ? err.message : '';
       if (msg === 'DUPLICATE_URL') {
         res.status(409).json({ error: 'Sản phẩm này đã có trong danh sách theo dõi.' });
@@ -598,7 +636,7 @@ export function createApp(
       }
       if (msg === 'PRICE_REQUIRED') {
         res.status(400).json({
-          error: 'Sàn này chưa hỗ trợ đọc giá tự động. Vui lòng nhập thêm Giá hiện tại (VNĐ) để bắt đầu theo dõi.',
+          error: 'Vui lòng nhập thêm Giá hiện tại (VNĐ) để bắt đầu theo dõi.',
         });
         return;
       }

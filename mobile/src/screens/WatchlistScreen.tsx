@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  FlatList,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -15,7 +14,7 @@ import * as Linking from 'expo-linking';
 import { Ionicons } from '@expo/vector-icons';
 import { api } from '../services/api';
 import { COLORS, PLATFORM_STYLES } from '../theme';
-import { PriceSignal, WatchedProduct } from '../types';
+import { AutoTrackMode, PriceSignal, WatchedProduct } from '../types';
 import { showNotice } from '../utils/notifyUi';
 
 const QUICK_TAGS = ['Công nghệ', 'Đồ cho vợ', 'Gia dụng', 'Thời trang', 'Quan tâm'];
@@ -29,6 +28,13 @@ const SIGNAL_META: Record<
   ALL_TIME_LOW: { label: '🟢 Đáy lịch sử', color: '#047857', bg: '#D1FAE5' },
   REAL_DROP: { label: '📉 Giảm thật', color: '#059669', bg: '#ECFDF5' },
   STABLE: { label: '➖ Ổn định', color: '#4B5563', bg: '#F3F4F6' },
+};
+
+const TRACK_MODE_LABELS: Record<AutoTrackMode, string> = {
+  tiki_api: 'Tự động (Tiki)',
+  web_meta: 'Tự động (Web)',
+  accesstrade_api: 'Tự động (AccessTrade)',
+  manual: 'Cập nhật tay',
 };
 
 function formatFullVnd(amount: number): string {
@@ -63,6 +69,10 @@ export const WatchlistScreen: React.FC<{
   const [priceInput, setPriceInput] = useState('');
   const [targetInput, setTargetInput] = useState('');
   const [tagInput, setTagInput] = useState('Quan tâm');
+  const [inspectedMode, setInspectedMode] = useState<AutoTrackMode | null>(null);
+  const [inspectNote, setInspectNote] = useState<string | null>(null);
+  const [inspectSuccess, setInspectSuccess] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<number, boolean>>({});
@@ -98,12 +108,44 @@ export const WatchlistScreen: React.FC<{
       await loadData();
       showNotice(
         'Đã kiểm tra giá',
-        `Đã quét ${res.checkedCount} sản phẩm Tiki tự động (${res.updatedCount} cập nhật mới).${res.alertTriggered ? '\nĐã gửi email cảnh báo giá giảm!' : ''}`
+        `Đã quét ${res.checkedCount} sản phẩm tự động Tiki / Web ngoài / AccessTrade (${res.updatedCount} cập nhật mới).${res.alertTriggered ? '\nĐã gửi email cảnh báo giá giảm!' : ''}`
       );
     } catch (err) {
       showNotice('Lỗi quét giá', err instanceof Error ? err.message : 'Không quét được giá');
     } finally {
       setChecking(false);
+    }
+  };
+
+  const handleInspectUrl = async () => {
+    const cleanUrl = urlInput.trim();
+    if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
+      setInspectSuccess(false);
+      setInspectNote('Vui lòng dán link bắt đầu bằng https:// hoặc http://.');
+      return;
+    }
+
+    setInspecting(true);
+    setInspectNote(null);
+    try {
+      const res = await api.inspectWatchlistUrl(cleanUrl);
+      const nextName = res.name || res.suggestedName;
+      if (!nameInput.trim() && nextName) {
+        setNameInput(nextName);
+      }
+      if (res.priceVnd && res.priceVnd > 0) {
+        setPriceInput(String(res.priceVnd));
+      }
+      setInspectedMode(res.autoTrackMode);
+      setInspectSuccess(res.autoFetched);
+      setInspectNote(res.note);
+    } catch (err) {
+      setInspectSuccess(false);
+      setInspectNote(
+        err instanceof Error ? err.message : 'Không kiểm tra được link. Bạn có thể tự nhập tên & giá bên dưới.'
+      );
+    } finally {
+      setInspecting(false);
     }
   };
 
@@ -114,37 +156,55 @@ export const WatchlistScreen: React.FC<{
       return;
     }
 
-    const parsedPrice = parseVndInput(priceInput);
+    let resolvedName = nameInput.trim() || undefined;
+    let parsedPrice = parseVndInput(priceInput);
     const parsedTarget = parseVndInput(targetInput);
-    const isTiki = cleanUrl.toLowerCase().includes('tiki.vn');
-
-    if (!isTiki && !parsedPrice) {
-      showNotice(
-        'Cần nhập giá hiện tại',
-        'Link ngoài Tiki không tự đọc để tránh đụng tài khoản cá nhân. Vui lòng nhập Giá hiện tại (VNĐ) để bắt đầu theo dõi.'
-      );
-      return;
-    }
+    let resolvedMode = inspectedMode ?? undefined;
 
     setSubmitting(true);
     try {
+      if (!parsedPrice) {
+        const inspectRes = await api.inspectWatchlistUrl(cleanUrl);
+        if (!resolvedName && (inspectRes.name || inspectRes.suggestedName)) {
+          resolvedName = inspectRes.name || inspectRes.suggestedName;
+          setNameInput(resolvedName);
+        }
+        if (inspectRes.priceVnd && inspectRes.priceVnd > 0) {
+          parsedPrice = inspectRes.priceVnd;
+          setPriceInput(String(parsedPrice));
+        }
+        resolvedMode = inspectRes.autoTrackMode;
+        setInspectedMode(inspectRes.autoTrackMode);
+
+        if (!parsedPrice) {
+          setInspectSuccess(false);
+          setInspectNote(inspectRes.note);
+          setSubmitting(false);
+          return;
+        }
+      }
+
       const res = await api.addWatchedProduct({
         productUrl: cleanUrl,
-        name: nameInput.trim() || undefined,
+        name: resolvedName,
         currentPriceVnd: parsedPrice ?? undefined,
         targetPriceVnd: parsedTarget,
         categoryTag: tagInput.trim() || 'Quan tâm',
+        autoTrackMode: resolvedMode,
       });
       setUrlInput('');
       setNameInput('');
       setPriceInput('');
       setTargetInput('');
+      setInspectedMode(null);
+      setInspectNote(null);
+      setInspectSuccess(false);
       setShowAddForm(false);
       await loadData();
       showNotice(
         'Đã thêm theo dõi',
         res.autoFetched
-          ? `Đã tự động lấy tên & giá Tiki (${formatFullVnd(res.item.currentPriceVnd)}).`
+          ? `Đã tự động lấy tên & giá (${formatFullVnd(res.item.currentPriceVnd)}) — chế độ ${TRACK_MODE_LABELS[res.item.autoTrackMode]}.`
           : `Đã lưu "${res.item.name}" ở mức ${formatFullVnd(res.item.currentPriceVnd)}.`
       );
     } catch (err) {
@@ -208,330 +268,6 @@ export const WatchlistScreen: React.FC<{
     }
   };
 
-  const renderHeader = () => (
-    <View style={styles.headerWrap}>
-      <View style={styles.summaryCard}>
-        <View style={styles.summaryTopRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.summaryTitle}>Radar Lịch Sử Giá</Text>
-            <Text style={styles.summarySub}>
-              Lật tẩy đôn giá Sale ảo & ghép voucher ngon nhất khi chốt đơn
-            </Text>
-          </View>
-          <Pressable
-            onPress={() => setShowAddForm((prev) => !prev)}
-            style={styles.addToggleBtn}
-          >
-            <Ionicons name={showAddForm ? 'close' : 'add'} size={16} color="#FFF" />
-            <Text style={styles.addToggleText}>{showAddForm ? 'Đóng' : 'Thêm SP'}</Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.statsRow}>
-          <View style={styles.statPill}>
-            <Text style={styles.statValue}>{summary.total}</Text>
-            <Text style={styles.statLabel}>Đang theo dõi</Text>
-          </View>
-          <View style={[styles.statPill, { backgroundColor: COLORS.successSoft }]}>
-            <Text style={[styles.statValue, { color: COLORS.success }]}>
-              {summary.realDropCount + summary.targetReachedCount}
-            </Text>
-            <Text style={styles.statLabel}>Giảm thật / Đạt</Text>
-          </View>
-          <View style={[styles.statPill, { backgroundColor: COLORS.dangerSoft }]}>
-            <Text style={[styles.statValue, { color: COLORS.danger }]}>{summary.fakeSaleCount}</Text>
-            <Text style={styles.statLabel}>Nguy cơ Sale ảo</Text>
-          </View>
-        </View>
-
-        <Pressable
-          onPress={() => void handleCheckNow()}
-          disabled={checking}
-          style={[styles.scanBtn, checking && { opacity: 0.6 }]}
-        >
-          <Ionicons name="sync" size={15} color={COLORS.primary} />
-          <Text style={styles.scanBtnText}>
-            {checking ? 'Đang quét giá Tiki...' : 'Quét giá tự động ngay'}
-          </Text>
-        </Pressable>
-      </View>
-
-      {showAddForm && (
-        <View style={styles.formCard}>
-          <Text style={styles.formHeading}>Thêm sản phẩm vào Watchlist</Text>
-          <Text style={styles.formHint}>
-            Link Tiki tự động lấy tên & giá 24/7 qua Public API. Link Shopee/Lazada/TikTok nhập giá tham chiếu để không đụng tài khoản cá nhân (tránh khóa nick).
-          </Text>
-
-          <Text style={styles.inputLabel}>Link sản phẩm *</Text>
-          <TextInput
-            value={urlInput}
-            onChangeText={setUrlInput}
-            placeholder="Dán link Shopee / Lazada / Tiki / TikTok..."
-            placeholderTextColor={COLORS.textMuted}
-            autoCapitalize="none"
-            style={styles.input}
-          />
-
-          <Text style={styles.inputLabel}>Tên sản phẩm (tùy chọn với Tiki)</Text>
-          <TextInput
-            value={nameInput}
-            onChangeText={setNameInput}
-            placeholder="VD: Tai nghe AirPods 5 / Nồi chiên..."
-            placeholderTextColor={COLORS.textMuted}
-            style={styles.input}
-          />
-
-          <View style={styles.rowInputs}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.inputLabel}>Giá hiện tại (VNĐ)</Text>
-              <TextInput
-                value={priceInput}
-                onChangeText={setPriceInput}
-                placeholder="VD: 4299000"
-                placeholderTextColor={COLORS.textMuted}
-                keyboardType="numeric"
-                style={styles.input}
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.inputLabel}>Giá mục tiêu (VNĐ)</Text>
-              <TextInput
-                value={targetInput}
-                onChangeText={setTargetInput}
-                placeholder="VD: 3800000"
-                placeholderTextColor={COLORS.textMuted}
-                keyboardType="numeric"
-                style={styles.input}
-              />
-            </View>
-          </View>
-
-          <Text style={styles.inputLabel}>Nhóm sản phẩm</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
-            {QUICK_TAGS.map((t) => {
-              const active = tagInput === t;
-              return (
-                <Pressable
-                  key={t}
-                  onPress={() => setTagInput(t)}
-                  style={[styles.tagChip, active && styles.tagChipActive]}
-                >
-                  <Text style={[styles.tagChipText, active && styles.tagChipTextActive]}>{t}</Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-
-          <Pressable
-            onPress={() => void handleAddProduct()}
-            disabled={submitting}
-            style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
-          >
-            <Text style={styles.submitBtnText}>
-              {submitting ? 'Đang lưu...' : 'Lưu vào theo dõi'}
-            </Text>
-          </Pressable>
-        </View>
-      )}
-
-      {tags.length > 0 && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-          <Pressable
-            onPress={() => setSelectedTag('all')}
-            style={[styles.tagChip, selectedTag === 'all' && styles.tagChipActive]}
-          >
-            <Text style={[styles.tagChipText, selectedTag === 'all' && styles.tagChipTextActive]}>
-              Tất cả ({summary.total})
-            </Text>
-          </Pressable>
-          {tags.map((t) => {
-            const active = selectedTag === t;
-            return (
-              <Pressable
-                key={t}
-                onPress={() => setSelectedTag(t)}
-                style={[styles.tagChip, active && styles.tagChipActive]}
-              >
-                <Text style={[styles.tagChipText, active && styles.tagChipTextActive]}>{t}</Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      )}
-    </View>
-  );
-
-  const renderCard = ({ item }: { item: WatchedProduct }) => {
-    const plat = PLATFORM_STYLES[item.platform] ?? PLATFORM_STYLES.other;
-    const sig = SIGNAL_META[item.signal] ?? SIGNAL_META.STABLE;
-    const isHistoryOpen = Boolean(expandedHistoryIds[item.id]);
-    const isRecording = recordingId === item.id;
-
-    const deltaText =
-      item.lastChangePercent !== null
-        ? `${item.lastChangePercent > 0 ? '↑' : '↓'}${Math.abs(item.lastChangePercent)}%`
-        : null;
-    const deltaUp = (item.lastChangePercent ?? 0) > 0;
-
-    return (
-      <View style={styles.card}>
-        <View style={styles.cardTop}>
-          <View style={styles.badgeGroup}>
-            <View style={[styles.badge, { backgroundColor: plat.bg }]}>
-              <Text style={[styles.badgeText, { color: plat.color }]}>{plat.name}</Text>
-            </View>
-            <View style={[styles.badge, { backgroundColor: COLORS.indigoSoft }]}>
-              <Text style={[styles.badgeText, { color: COLORS.indigo }]}>{item.categoryTag}</Text>
-            </View>
-            <View style={[styles.badge, { backgroundColor: sig.bg }]}>
-              <Text style={[styles.badgeText, { color: sig.color }]}>{sig.label}</Text>
-            </View>
-          </View>
-          <Text style={styles.trackModeText}>
-            {item.autoTrackMode === 'tiki_api' ? 'Tự động (Tiki)' : 'Cập nhật tay'}
-          </Text>
-        </View>
-
-        <Text style={styles.productName}>{item.name}</Text>
-        <Text style={[styles.signalReason, { color: sig.color }]}>{item.signalReason}</Text>
-
-        <View style={styles.priceHero}>
-          <View style={styles.priceMainRow}>
-            <Text style={styles.priceNow}>{formatFullVnd(item.currentPriceVnd)}</Text>
-            {deltaText ? (
-              <View
-                style={[
-                  styles.deltaPill,
-                  { backgroundColor: deltaUp ? COLORS.dangerSoft : COLORS.successSoft },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.deltaText,
-                    { color: deltaUp ? COLORS.danger : COLORS.success },
-                  ]}
-                >
-                  {deltaText}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-          <Text style={styles.miniStats}>
-            Đáy: {formatFullVnd(item.lowestPriceVnd)} • TB: {formatFullVnd(item.averagePriceVnd)}
-            {item.targetPriceVnd ? ` • Mục tiêu: ${formatFullVnd(item.targetPriceVnd)}` : ''}
-          </Text>
-        </View>
-
-        {item.bestVoucher && (
-          <View style={styles.comboBox}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.comboTitle}>
-                🎟️ Mã {item.bestVoucher.code} (-{item.bestVoucher.discountPercent}%)
-              </Text>
-              <Text style={styles.comboSub}>
-                Tiết kiệm ~{formatFullVnd(item.bestVoucher.estimatedDiscountVnd)} → Giá còn{' '}
-                <Text style={styles.comboFinal}>
-                  {formatFullVnd(item.bestVoucher.estimatedFinalPriceVnd)}
-                </Text>
-              </Text>
-            </View>
-            <Pressable
-              onPress={() => void handleCopyVoucherAndOpen(item)}
-              style={styles.comboBtn}
-            >
-              <Text style={styles.comboBtnText}>Copy mã & Mở SP</Text>
-            </Pressable>
-          </View>
-        )}
-
-        {isRecording && (
-          <View style={styles.quickPriceBox}>
-            <TextInput
-              value={quickPriceText}
-              onChangeText={setQuickPriceText}
-              placeholder="Nhập giá hôm nay (VD: 3799000)"
-              placeholderTextColor={COLORS.textMuted}
-              keyboardType="numeric"
-              style={[styles.input, { flex: 1, marginBottom: 0 }]}
-            />
-            <Pressable
-              onPress={() => void handleSaveNewPrice(item)}
-              disabled={savingPriceId === item.id}
-              style={styles.quickSaveBtn}
-            >
-              <Text style={styles.quickSaveText}>
-                {savingPriceId === item.id ? '...' : 'Lưu'}
-              </Text>
-            </Pressable>
-          </View>
-        )}
-
-        <View style={styles.actionsRow}>
-          <Pressable
-            onPress={() => {
-              setRecordingId(isRecording ? null : item.id);
-              setQuickPriceText('');
-            }}
-            style={styles.actionBtn}
-          >
-            <Ionicons name="create-outline" size={14} color={COLORS.primary} />
-            <Text style={[styles.actionBtnText, { color: COLORS.primary }]}>+ Ghi giá mới</Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() =>
-              setExpandedHistoryIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
-            }
-            style={styles.actionBtn}
-          >
-            <Ionicons name="time-outline" size={14} color={COLORS.textSecondary} />
-            <Text style={styles.actionBtnText}>Lịch sử ({item.history.length})</Text>
-          </Pressable>
-
-          <Pressable onPress={() => void Linking.openURL(item.productUrl)} style={styles.actionBtn}>
-            <Ionicons name="open-outline" size={14} color={COLORS.indigo} />
-            <Text style={[styles.actionBtnText, { color: COLORS.indigo }]}>Mở SP</Text>
-          </Pressable>
-
-          <Pressable onPress={() => void handleDelete(item.id)} style={styles.actionBtn}>
-            <Ionicons name="trash-outline" size={14} color={COLORS.danger} />
-            <Text style={[styles.actionBtnText, { color: COLORS.danger }]}>
-              {confirmDeleteId === item.id ? 'Xác nhận xóa?' : 'Xóa'}
-            </Text>
-          </Pressable>
-        </View>
-
-        {isHistoryOpen && (
-          <View style={styles.historyBox}>
-            {item.history.map((h) => {
-              const hasDelta = h.deltaPercent !== null && h.deltaVnd !== null;
-              const isUp = (h.deltaVnd ?? 0) > 0;
-              return (
-                <View key={h.id} style={styles.historyRow}>
-                  <Text style={styles.historyDate}>{h.recordedDate}</Text>
-                  <Text style={styles.historyPrice}>{formatFullVnd(h.priceVnd)}</Text>
-                  <Text
-                    style={[
-                      styles.historyDelta,
-                      hasDelta
-                        ? { color: isUp ? COLORS.danger : COLORS.success }
-                        : { color: COLORS.textMuted },
-                    ]}
-                  >
-                    {hasDelta
-                      ? `${isUp ? '+' : ''}${formatFullVnd(h.deltaVnd ?? 0)} (${isUp ? '↑' : '↓'}${Math.abs(h.deltaPercent ?? 0)}%)`
-                      : 'Khởi tạo'}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
-        )}
-      </View>
-    );
-  };
-
   if (loading) {
     return (
       <View style={styles.center}>
@@ -542,22 +278,386 @@ export const WatchlistScreen: React.FC<{
 
   return (
     <View style={styles.container}>
-      <FlatList
-        data={items}
-        keyExtractor={(item) => String(item.id)}
-        ListHeaderComponent={renderHeader}
-        renderItem={renderCard}
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.listContent}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void loadData()} />}
-        ListEmptyComponent={
+      >
+        <View style={styles.headerWrap}>
+          <View style={styles.summaryCard}>
+            <View style={styles.summaryTopRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.summaryTitle}>Radar Lịch Sử Giá</Text>
+                <Text style={styles.summarySub}>
+                  Lật tẩy đôn giá Sale ảo & ghép voucher ngon nhất khi chốt đơn
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setShowAddForm((prev) => !prev)}
+                style={styles.addToggleBtn}
+              >
+                <Ionicons name={showAddForm ? 'close' : 'add'} size={16} color="#FFF" />
+                <Text style={styles.addToggleText}>{showAddForm ? 'Đóng' : 'Thêm SP'}</Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.statsRow}>
+              <View style={styles.statPill}>
+                <Text style={styles.statValue}>{summary.total}</Text>
+                <Text style={styles.statLabel}>Đang theo dõi</Text>
+              </View>
+              <View style={[styles.statPill, { backgroundColor: COLORS.successSoft }]}>
+                <Text style={[styles.statValue, { color: COLORS.success }]}>
+                  {summary.realDropCount + summary.targetReachedCount}
+                </Text>
+                <Text style={styles.statLabel}>Giảm thật / Đạt</Text>
+              </View>
+              <View style={[styles.statPill, { backgroundColor: COLORS.dangerSoft }]}>
+                <Text style={[styles.statValue, { color: COLORS.danger }]}>{summary.fakeSaleCount}</Text>
+                <Text style={styles.statLabel}>Nguy cơ Sale ảo</Text>
+              </View>
+            </View>
+
+            <Pressable
+              onPress={() => void handleCheckNow()}
+              disabled={checking}
+              style={[styles.scanBtn, checking && { opacity: 0.6 }]}
+            >
+              <Ionicons name="sync" size={15} color={COLORS.primary} />
+              <Text style={styles.scanBtnText}>
+                {checking ? 'Đang quét giá Tiki / Web ngoài...' : 'Quét giá tự động ngay'}
+              </Text>
+            </Pressable>
+          </View>
+
+          {showAddForm && (
+            <View style={styles.formCard}>
+              <Text style={styles.formHeading}>Thêm sản phẩm vào Watchlist</Text>
+              <Text style={styles.formHint}>
+                Hỗ trợ Shopee, Lazada, TikTok Shop, Tiki và mọi website bán hàng bên ngoài (CellphoneS, TGDD, FPT Shop, Hasaki...). Tự đọc giá 24/7 cho Tiki, Web công khai (JSON-LD/OG) và AccessTrade; không đụng tài khoản cá nhân để tránh khóa nick.
+              </Text>
+
+              <Text style={styles.inputLabel}>Link sản phẩm *</Text>
+              <TextInput
+                value={urlInput}
+                onChangeText={(txt) => {
+                  setUrlInput(txt);
+                  if (inspectedMode) setInspectedMode(null);
+                  if (inspectNote) setInspectNote(null);
+                }}
+                placeholder="Dán link Shopee / Lazada / Tiki / TikTok / Web ngoài..."
+                placeholderTextColor={COLORS.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={styles.input}
+              />
+
+              <Pressable
+                onPress={() => void handleInspectUrl()}
+                disabled={inspecting}
+                style={[styles.inspectBtn, inspecting && { opacity: 0.6 }]}
+              >
+                <Ionicons name="sparkles-outline" size={15} color={COLORS.indigo} />
+                <Text style={styles.inspectBtnText}>
+                  {inspecting ? 'Đang đọc tên & giá từ link...' : '✨ Tự lấy tên & giá từ link'}
+                </Text>
+              </Pressable>
+
+              {inspectNote ? (
+                <View
+                  style={[
+                    styles.inspectBanner,
+                    { backgroundColor: inspectSuccess ? COLORS.successSoft : COLORS.goldSoft },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.inspectBannerText,
+                      { color: inspectSuccess ? '#065F46' : '#92400E' },
+                    ]}
+                  >
+                    {inspectNote}
+                  </Text>
+                </View>
+              ) : null}
+
+              <Text style={styles.inputLabel}>Tên sản phẩm (tự điền từ link nếu bỏ trống)</Text>
+              <TextInput
+                value={nameInput}
+                onChangeText={setNameInput}
+                placeholder="VD: Tai nghe AirPods 5 / Nồi chiên..."
+                placeholderTextColor={COLORS.textMuted}
+                style={styles.input}
+              />
+
+              <View style={styles.rowInputs}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.inputLabel}>Giá hiện tại (VNĐ)</Text>
+                  <TextInput
+                    value={priceInput}
+                    onChangeText={setPriceInput}
+                    placeholder="VD: 4299000"
+                    placeholderTextColor={COLORS.textMuted}
+                    keyboardType="numeric"
+                    style={styles.input}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.inputLabel}>Giá mục tiêu (VNĐ)</Text>
+                  <TextInput
+                    value={targetInput}
+                    onChangeText={setTargetInput}
+                    placeholder="VD: 3800000"
+                    placeholderTextColor={COLORS.textMuted}
+                    keyboardType="numeric"
+                    style={styles.input}
+                  />
+                </View>
+              </View>
+
+              <Text style={styles.inputLabel}>Nhóm sản phẩm</Text>
+              <ScrollView
+                horizontal
+                keyboardShouldPersistTaps="handled"
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.chipsRow}
+              >
+                {QUICK_TAGS.map((t) => {
+                  const active = tagInput === t;
+                  return (
+                    <Pressable
+                      key={t}
+                      onPress={() => setTagInput(t)}
+                      style={[styles.tagChip, active && styles.tagChipActive]}
+                    >
+                      <Text style={[styles.tagChipText, active && styles.tagChipTextActive]}>{t}</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+
+              <Pressable
+                onPress={() => void handleAddProduct()}
+                disabled={submitting}
+                style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
+              >
+                <Text style={styles.submitBtnText}>
+                  {submitting ? 'Đang lưu & kiểm tra...' : 'Lưu vào theo dõi'}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+
+          {tags.length > 0 && (
+            <ScrollView
+              horizontal
+              keyboardShouldPersistTaps="handled"
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterRow}
+            >
+              <Pressable
+                onPress={() => setSelectedTag('all')}
+                style={[styles.tagChip, selectedTag === 'all' && styles.tagChipActive]}
+              >
+                <Text style={[styles.tagChipText, selectedTag === 'all' && styles.tagChipTextActive]}>
+                  Tất cả ({summary.total})
+                </Text>
+              </Pressable>
+              {tags.map((t) => {
+                const active = selectedTag === t;
+                return (
+                  <Pressable
+                    key={t}
+                    onPress={() => setSelectedTag(t)}
+                    style={[styles.tagChip, active && styles.tagChipActive]}
+                  >
+                    <Text style={[styles.tagChipText, active && styles.tagChipTextActive]}>{t}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+        </View>
+
+        {items.length === 0 ? (
           <View style={styles.emptyBox}>
             <Ionicons name="trending-down-outline" size={40} color={COLORS.textMuted} />
             <Text style={styles.emptyText}>
-              Chưa có sản phẩm nào trong Watchlist. Bấm "+ Thêm SP" phía trên để dán link món đồ bạn đang săn giá hời!
+              Chưa có sản phẩm nào trong Watchlist. Bấm "Thêm SP" phía trên để dán link Shopee, Lazada, TikTok, Tiki hoặc web ngoài!
             </Text>
           </View>
-        }
-      />
+        ) : (
+          items.map((item) => {
+            const plat = PLATFORM_STYLES[item.platform] ?? PLATFORM_STYLES.other;
+            const sig = SIGNAL_META[item.signal] ?? SIGNAL_META.STABLE;
+            const isHistoryOpen = Boolean(expandedHistoryIds[item.id]);
+            const isRecording = recordingId === item.id;
+
+            const deltaText =
+              item.lastChangePercent !== null
+                ? `${item.lastChangePercent > 0 ? '↑' : '↓'}${Math.abs(item.lastChangePercent)}%`
+                : null;
+            const deltaUp = (item.lastChangePercent ?? 0) > 0;
+
+            return (
+              <View key={item.id} style={styles.card}>
+                <View style={styles.cardTop}>
+                  <View style={styles.badgeGroup}>
+                    <View style={[styles.badge, { backgroundColor: plat.bg }]}>
+                      <Text style={[styles.badgeText, { color: plat.color }]}>{plat.name}</Text>
+                    </View>
+                    <View style={[styles.badge, { backgroundColor: COLORS.indigoSoft }]}>
+                      <Text style={[styles.badgeText, { color: COLORS.indigo }]}>{item.categoryTag}</Text>
+                    </View>
+                    <View style={[styles.badge, { backgroundColor: sig.bg }]}>
+                      <Text style={[styles.badgeText, { color: sig.color }]}>{sig.label}</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.trackModeText}>
+                    {TRACK_MODE_LABELS[item.autoTrackMode] ?? 'Cập nhật tay'}
+                  </Text>
+                </View>
+
+                <Text style={styles.productName}>{item.name}</Text>
+                <Text style={[styles.signalReason, { color: sig.color }]}>{item.signalReason}</Text>
+
+                <View style={styles.priceHero}>
+                  <View style={styles.priceMainRow}>
+                    <Text style={styles.priceNow}>{formatFullVnd(item.currentPriceVnd)}</Text>
+                    {deltaText ? (
+                      <View
+                        style={[
+                          styles.deltaPill,
+                          { backgroundColor: deltaUp ? COLORS.dangerSoft : COLORS.successSoft },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.deltaText,
+                            { color: deltaUp ? COLORS.danger : COLORS.success },
+                          ]}
+                        >
+                          {deltaText}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={styles.miniStats}>
+                    Đáy: {formatFullVnd(item.lowestPriceVnd)} • TB: {formatFullVnd(item.averagePriceVnd)}
+                    {item.targetPriceVnd ? ` • Mục tiêu: ${formatFullVnd(item.targetPriceVnd)}` : ''}
+                  </Text>
+                </View>
+
+                {item.bestVoucher && (
+                  <View style={styles.comboBox}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.comboTitle}>
+                        🎟️ Mã {item.bestVoucher.code} (-{item.bestVoucher.discountPercent}%)
+                      </Text>
+                      <Text style={styles.comboSub}>
+                        Tiết kiệm ~{formatFullVnd(item.bestVoucher.estimatedDiscountVnd)} → Giá còn{' '}
+                        <Text style={styles.comboFinal}>
+                          {formatFullVnd(item.bestVoucher.estimatedFinalPriceVnd)}
+                        </Text>
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => void handleCopyVoucherAndOpen(item)}
+                      style={styles.comboBtn}
+                    >
+                      <Text style={styles.comboBtnText}>Copy mã & Mở SP</Text>
+                    </Pressable>
+                  </View>
+                )}
+
+                {isRecording && (
+                  <View style={styles.quickPriceBox}>
+                    <TextInput
+                      value={quickPriceText}
+                      onChangeText={setQuickPriceText}
+                      placeholder="Nhập giá hôm nay (VD: 3799000)"
+                      placeholderTextColor={COLORS.textMuted}
+                      keyboardType="numeric"
+                      style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                    />
+                    <Pressable
+                      onPress={() => void handleSaveNewPrice(item)}
+                      disabled={savingPriceId === item.id}
+                      style={styles.quickSaveBtn}
+                    >
+                      <Text style={styles.quickSaveText}>
+                        {savingPriceId === item.id ? '...' : 'Lưu'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
+
+                <View style={styles.actionsRow}>
+                  <Pressable
+                    onPress={() => {
+                      setRecordingId(isRecording ? null : item.id);
+                      setQuickPriceText('');
+                    }}
+                    style={styles.actionBtn}
+                  >
+                    <Ionicons name="create-outline" size={14} color={COLORS.primary} />
+                    <Text style={[styles.actionBtnText, { color: COLORS.primary }]}>+ Ghi giá mới</Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() =>
+                      setExpandedHistoryIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                    }
+                    style={styles.actionBtn}
+                  >
+                    <Ionicons name="time-outline" size={14} color={COLORS.textSecondary} />
+                    <Text style={styles.actionBtnText}>Lịch sử ({item.history.length})</Text>
+                  </Pressable>
+
+                  <Pressable onPress={() => void Linking.openURL(item.productUrl)} style={styles.actionBtn}>
+                    <Ionicons name="open-outline" size={14} color={COLORS.indigo} />
+                    <Text style={[styles.actionBtnText, { color: COLORS.indigo }]}>Mở SP</Text>
+                  </Pressable>
+
+                  <Pressable onPress={() => void handleDelete(item.id)} style={styles.actionBtn}>
+                    <Ionicons name="trash-outline" size={14} color={COLORS.danger} />
+                    <Text style={[styles.actionBtnText, { color: COLORS.danger }]}>
+                      {confirmDeleteId === item.id ? 'Xác nhận xóa?' : 'Xóa'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {isHistoryOpen && (
+                  <View style={styles.historyBox}>
+                    {item.history.map((h) => {
+                      const hasDelta = h.deltaPercent !== null && h.deltaVnd !== null;
+                      const isUp = (h.deltaVnd ?? 0) > 0;
+                      return (
+                        <View key={h.id} style={styles.historyRow}>
+                          <Text style={styles.historyDate}>{h.recordedDate}</Text>
+                          <Text style={styles.historyPrice}>{formatFullVnd(h.priceVnd)}</Text>
+                          <Text
+                            style={[
+                              styles.historyDelta,
+                              hasDelta
+                                ? { color: isUp ? COLORS.danger : COLORS.success }
+                                : { color: COLORS.textMuted },
+                            ]}
+                          >
+                            {hasDelta
+                              ? `${isUp ? '+' : ''}${formatFullVnd(h.deltaVnd ?? 0)} (${isUp ? '↑' : '↓'}${Math.abs(h.deltaPercent ?? 0)}%)`
+                              : 'Khởi tạo'}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
+              </View>
+            );
+          })
+        )}
+      </ScrollView>
     </View>
   );
 };
@@ -627,8 +727,27 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     fontSize: 13,
     color: COLORS.textPrimary,
+    marginBottom: 8,
+  },
+  inspectBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: COLORS.indigoSoft,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 10,
     marginBottom: 10,
   },
+  inspectBtnText: { fontSize: 12, fontWeight: '700', color: COLORS.indigo },
+  inspectBanner: {
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  inspectBannerText: { fontSize: 11, lineHeight: 16, fontWeight: '600' },
   rowInputs: { flexDirection: 'row', gap: 8 },
   chipsRow: { gap: 6, paddingBottom: 10 },
   filterRow: { gap: 6 },

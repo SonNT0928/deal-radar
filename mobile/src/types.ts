@@ -162,7 +162,8 @@ export interface HealthResponse {
 }
 
 export type PriceSignal = 'REAL_DROP' | 'ALL_TIME_LOW' | 'FAKE_SALE_RISK' | 'TARGET_REACHED' | 'STABLE';
-export type PriceSource = 'tiki_api' | 'custom_json' | 'manual';
+export type PriceSource = 'tiki_api' | 'accesstrade_api' | 'web_meta' | 'custom_json' | 'manual';
+export type AutoTrackMode = 'tiki_api' | 'accesstrade_api' | 'web_meta' | 'manual';
 
 export interface PriceHistoryPoint {
   id: number;
@@ -203,7 +204,7 @@ export interface WatchedProduct {
   lastChangePercent: number | null;
   signal: PriceSignal;
   signalReason: string;
-  autoTrackMode: 'tiki_api' | 'manual';
+  autoTrackMode: AutoTrackMode;
   lastCheckedAt: string | null;
   lastAlertedAt: string | null;
   createdAt: string;
@@ -221,4 +222,18 @@ export interface WatchlistResponse {
     fakeSaleCount: number;
     targetReachedCount: number;
   };
+}
+
+export interface WatchlistInspectResponse {
+  platform: Platform;
+  normalizedUrl: string;
+  suggestedName: string;
+  name: string | null;
+  priceVnd: number | null;
+  listPriceVnd: number | null;
+  imageUrl: string | null;
+  autoTrackMode: AutoTrackMode;
+  source: PriceSource;
+  autoFetched: boolean;
+  note: string;
 }

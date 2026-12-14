@@ -10,7 +10,11 @@ import { exportStateSnapshot, importStateSnapshot, initDatabase, upsertVouchers 
 import {
   analyzePriceSeries,
   detectPlatformFromUrl,
+  extractProductMetaFromUrl,
   extractTikiProductId,
+  isPublicHttpUrl,
+  parseHtmlPriceVnd,
+  parseProductMetadataFromHtml,
 } from '../src/services/priceWatcherService.js';
 
 async function withTestServer(
@@ -34,9 +38,22 @@ async function withTestServer(
   const port = typeof address === 'object' && address ? address.port : 0;
   const baseUrl = `http://127.0.0.1:${port}`;
 
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (!url.startsWith('http://127.0.0.1')) {
+      return new Response('<html><title>Blocked</title></html>', {
+        status: 403,
+        headers: { 'content-type': 'text/html' },
+      });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
   try {
     await fn(baseUrl, ctx);
   } finally {
+    globalThis.fetch = originalFetch;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     ctx.close();
     fs.rmSync(previewDir, { recursive: true, force: true });
@@ -211,26 +228,121 @@ test('Watchlist REST API lifecycle, bestVoucher combo, PRICE_DROP alert, and bac
     const healthBody = (await healthRes.json()) as { watchlistCount: number; watchlistDealCount: number };
     assert.equal(healthBody.watchlistCount, 1);
 
-    // Backup export / import round-trip into fresh DB
+    // Backup export / import round-trip into fresh DB (including external web_meta product)
+    const extRes = await fetch(`${baseUrl}/api/watchlist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        productUrl: 'https://cellphones.com.vn/iphone-16-pro-max.html',
+        name: 'iPhone 16 Pro Max 256GB',
+        currentPriceVnd: 29_990_000,
+        categoryTag: 'Công nghệ',
+      }),
+    });
+    assert.equal(extRes.status, 201);
+    const extBody = (await extRes.json()) as { item: { id: number; autoTrackMode: string } };
+    assert.equal(extBody.item.autoTrackMode, 'web_meta');
+
     const snapshot = exportStateSnapshot(ctx.db);
-    assert.equal(snapshot.watchedProducts?.length, 1);
+    assert.equal(snapshot.watchedProducts?.length, 2);
     assert.equal(snapshot.watchedProducts?.[0]?.history.length, 2);
+    assert.equal(snapshot.watchedProducts?.[1]?.autoTrackMode, 'web_meta');
 
     const freshDb = initDatabase(':memory:', 'tester@example.com');
     try {
       const imp = importStateSnapshot(freshDb.db, snapshot);
-      assert.equal(imp.importedWatchedProducts, 1);
+      assert.equal(imp.importedWatchedProducts, 2);
       const snapshot2 = exportStateSnapshot(freshDb.db);
-      assert.equal(snapshot2.watchedProducts?.length, 1);
-      assert.equal(snapshot2.watchedProducts?.[0]?.history.length, 2);
+      assert.equal(snapshot2.watchedProducts?.length, 2);
+      assert.equal(snapshot2.watchedProducts?.[1]?.autoTrackMode, 'web_meta');
     } finally {
       freshDb.close();
     }
 
     // Delete
+    await fetch(`${baseUrl}/api/watchlist/${extBody.item.id}`, { method: 'DELETE' });
     const delRes = await fetch(`${baseUrl}/api/watchlist/${prodId}`, { method: 'DELETE' });
     assert.equal(delRes.status, 200);
     const emptyList = await (await fetch(`${baseUrl}/api/watchlist`)).json() as { count: number };
     assert.equal(emptyList.count, 0);
   });
+});
+
+test('parseProductMetadataFromHtml extracts JSON-LD Product, @graph, OpenGraph, and VND formats', () => {
+  const jsonLdHtml = `
+    <html><head><title>Ignored Title</title>
+    <script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"Product","name":"Tai nghe Sony WH-1000XM5","image":"https://cdn.example.com/xm5.jpg","offers":{"@type":"Offer","price":"6.490.000","highPrice":"7.990.000"}}
+    </script></head></html>
+  `;
+  const parsedLd = parseProductMetadataFromHtml(jsonLdHtml);
+  assert.equal(parsedLd.name, 'Tai nghe Sony WH-1000XM5');
+  assert.equal(parsedLd.priceVnd, 6_490_000);
+  assert.equal(parsedLd.listPriceVnd, 7_990_000);
+  assert.equal(parsedLd.imageUrl, 'https://cdn.example.com/xm5.jpg');
+
+  const graphHtml = `
+    <html><head>
+    <script type="application/ld+json">
+      {"@graph":[{"@type":"WebSite","name":"Shop"},{"@type":"Product","name":"Laptop Gaming &amp; AI","offers":{"@type":"AggregateOffer","lowPrice":"21.990.000 ₫"}}]}
+    </script></head></html>
+  `;
+  const parsedGraph = parseProductMetadataFromHtml(graphHtml);
+  assert.equal(parsedGraph.name, 'Laptop Gaming & AI');
+  assert.equal(parsedGraph.priceVnd, 21_990_000);
+
+  const ogHtml = `
+    <html><head>
+      <meta property="og:title" content="Áo Thun Coolmate Cotton" />
+      <meta content="3,799,000.00" property="product:price:amount" />
+      <meta property="og:image" content="https://cdn.example.com/shirt.jpg" />
+    </head></html>
+  `;
+  const parsedOg = parseProductMetadataFromHtml(ogHtml);
+  assert.equal(parsedOg.name, 'Áo Thun Coolmate Cotton');
+  assert.equal(parsedOg.priceVnd, 3_799_000);
+  assert.equal(parsedOg.imageUrl, 'https://cdn.example.com/shirt.jpg');
+
+  const emptyHtml = '<html><body>Please verify captcha</body></html>';
+  assert.equal(parseProductMetadataFromHtml(emptyHtml).priceVnd, null);
+  assert.equal(parseHtmlPriceVnd('3.799.000 ₫'), 3_799_000);
+  assert.equal(parseHtmlPriceVnd('3,799,000.00'), 3_799_000);
+});
+
+test('extractProductMetaFromUrl decodes slugs across Shopee, Lazada, TikTok, Tiki, and external stores', () => {
+  const shopee = extractProductMetaFromUrl(
+    'https://shopee.vn/%C4%90i%E1%BB%87n-tho%E1%BA%A1i-di-%C4%91%E1%BB%99ng-i.11.22'
+  );
+  assert.equal(shopee.platform, 'shopee');
+  assert.equal(shopee.externalProductId, '22');
+  assert.equal(shopee.suggestedName, 'Điện thoại di động');
+
+  const lazada = extractProductMetaFromUrl('https://www.lazada.vn/products/chuot-khong-day-logitech-i123456.html');
+  assert.equal(lazada.platform, 'lazada');
+  assert.equal(lazada.externalProductId, '123456');
+  assert.equal(lazada.suggestedName, 'chuot khong day logitech');
+
+  const tiktok = extractProductMetaFromUrl('https://shop.tiktok.com/view/product/999888777');
+  assert.equal(tiktok.platform, 'tiktok');
+  assert.equal(tiktok.externalProductId, '999888777');
+
+  const tiki = extractProductMetaFromUrl('https://tiki.vn/sach-hay-p273456789.html');
+  assert.equal(tiki.platform, 'tiki');
+  assert.equal(tiki.externalProductId, '273456789');
+
+  const ext = extractProductMetaFromUrl('https://cellphones.com.vn/iphone-16-pro-max.html');
+  assert.equal(ext.platform, 'other');
+  assert.equal(ext.suggestedName, 'iphone 16 pro max');
+});
+
+test('isPublicHttpUrl blocks private/loopback/unsafe targets and allows public web URLs', () => {
+  assert.equal(isPublicHttpUrl('https://cellphones.com.vn/sp'), true);
+  assert.equal(isPublicHttpUrl('http://example.com/product'), true);
+  assert.equal(isPublicHttpUrl('http://127.0.0.1:4000/api'), false);
+  assert.equal(isPublicHttpUrl('http://localhost/test'), false);
+  assert.equal(isPublicHttpUrl('http://169.254.169.254/latest/meta-data'), false);
+  assert.equal(isPublicHttpUrl('http://192.168.1.1/admin'), false);
+  assert.equal(isPublicHttpUrl('http://10.0.0.1'), false);
+  assert.equal(isPublicHttpUrl('http://172.16.0.5'), false);
+  assert.equal(isPublicHttpUrl('javascript:alert(1)'), false);
 });
