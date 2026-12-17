@@ -10,6 +10,7 @@ import {
   initDatabase,
   listVouchers,
   reconcileMissingSourceVouchers,
+  reportVoucherFeedback,
   upsertVouchers,
 } from '../src/db.js';
 
@@ -556,5 +557,37 @@ test('4-layer availability: feedback working/exhausted, hideDemo, negative 400/4
 
   const list2 = listVouchers(ctx.db, {}, now);
   assert.equal(list2.some((v) => v.code === 'DROP30'), false);
+
+  // Returning in a subsequent scan (reported_exhausted_count === 0) recovers DROP30 back to active
+  const dropVoucherInput = {
+    externalId: 'at_drop',
+    platform: 'lazada' as const,
+    code: 'DROP30',
+    title: 'Lazada Drop 30%',
+    description: '',
+    discountPercent: 30,
+    maxDiscountVnd: 200_000,
+    minOrderVnd: 300_000,
+    category: 'LazMall',
+    affiliateUrl: 'https://lazada.vn',
+    sourceName: 'AccessTrade VN',
+    isDemo: false,
+    isFlashHour: false,
+    flashSlot: null,
+    startsAt: now.toISOString(),
+    expiresAt,
+    remainingRatio: null,
+  };
+  upsertVouchers(ctx.db, [dropVoucherInput], now);
+  const listRecovered = listVouchers(ctx.db, {}, now);
+  const recoveredDrop = listRecovered.find((v) => v.code === 'DROP30');
+  assert.ok(recoveredDrop);
+  assert.equal(recoveredDrop.availabilityStatus, 'active');
+
+  // If user explicitly reported DROP30 as exhausted (reported_exhausted_count > 0), keep it exhausted
+  reportVoucherFeedback(ctx.db, recoveredDrop.id, 'exhausted', now);
+  upsertVouchers(ctx.db, [dropVoucherInput], now);
+  const listAfterUserReport = listVouchers(ctx.db, {}, now);
+  assert.equal(listAfterUserReport.some((v) => v.code === 'DROP30'), false);
   ctx.close();
 });

@@ -12,7 +12,10 @@
     if (typeof raw !== 'string') return null;
     const trimmed = raw.trim();
     if (!trimmed) return null;
-    const cleaned = trimmed.replace(/([.,]0{1,2})\s*(?:₫|đ|vnd|d)?$/i, '');
+
+    // Handle price ranges like "430.000₫ - 590.000₫" by taking the lower/first bound
+    const firstPart = trimmed.split(/\s*[-–~]\s*/)[0] || trimmed;
+    const cleaned = firstPart.replace(/([.,]0{1,2})\s*(?:₫|đ|vnđ|vnd|d)?$/i, '');
     const m = cleaned.match(/[\d.,]+/);
     if (!m) return null;
     const digits = m[0].replace(/[^\d]/g, '');
@@ -91,24 +94,70 @@
     return null;
   }
 
-  function findNearbyCurrencyPrice() {
+  function isRedOrPrimaryColor(colorStr) {
+    const m = String(colorStr || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (!m) return false;
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    return r >= 180 && g <= 110;
+  }
+
+  function findProminentCurrencyPrice() {
     const scope = document.querySelector('main') || document.body;
     if (!scope) return null;
-    const candidates = scope.querySelectorAll(
-      '[itemprop="price"], [class*="price" i], [data-testid*="price" i], span, strong, b'
-    );
-    let checked = 0;
+
+    const candidates = scope.querySelectorAll('div, span, p, strong, b, h2, h3');
+    let bestPrice = null;
+    let bestScore = -9999;
+    let scanned = 0;
+
     for (const el of candidates) {
-      if (checked > 250) break;
-      checked += 1;
-      if (el.children && el.children.length > 2) continue;
-      const txt = (el.textContent || '').trim();
-      if (!txt || txt.length > 36) continue;
+      if (scanned > 1600) break;
+      scanned += 1;
+
+      if (el.children && el.children.length > 3) continue;
+      if (el.closest?.('#dealradar-companion-host, del, s, strike')) continue;
+
+      const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!txt || txt.length > 42) continue;
       if (!/(?:₫|đ|vnđ|vnd)/i.test(txt)) continue;
+      if (/(giảm|tối thiểu|hoàn|xu\b|miễn phí|mua\s+\d|k\s*₫|kđ|\d+k\b)/i.test(txt)) continue;
+
       const parsed = parseVnd(txt);
-      if (parsed !== null) return parsed;
+      if (parsed === null) continue;
+
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+      if (rect.top < 0 || rect.top > 1500) continue;
+
+      const style = window.getComputedStyle?.(el);
+      if (style) {
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+          continue;
+        }
+        const deco = `${style.textDecorationLine || ''} ${style.textDecoration || ''}`;
+        if (deco.includes('line-through')) continue;
+      }
+
+      const fontSize = Number.parseFloat(style?.fontSize || '14') || 14;
+      const rawWeight = style?.fontWeight || '400';
+      const fontWeight = rawWeight === 'bold' ? 700 : Number(rawWeight) || 400;
+
+      const score =
+        fontSize * 3 +
+        (fontWeight >= 600 ? 15 : 0) +
+        (rect.top < 700 ? 15 : 0) +
+        (isRedOrPrimaryColor(style?.color) ? 10 : 0) +
+        (el.children.length === 0 ? 4 : 0) -
+        (txt.length > 22 ? 15 : 0);
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestPrice = parsed;
+      }
     }
-    return null;
+
+    return bestPrice;
   }
 
   window.__dealRadarExtractPageProduct = function () {
@@ -131,36 +180,43 @@
 
     if (platform === 'shopee') {
       domTitle = firstText(['[data-sqe="name"]', '.WBVL_7', '._44qnta span', 'h1']);
-      domPrice = firstPriceFromSelectors(['.IZPeCO', '.pqTWkA', '.G27FPf', '[class*="price" i]']);
+      domPrice =
+        firstPriceFromSelectors(['.IZPeCO', '.pqTWkA', '.G27FPf']) ??
+        findProminentCurrencyPrice();
     } else if (platform === 'lazada') {
       domTitle = firstText(['h1.pdp-mod-product-badge-title', 'h1']);
-      domPrice = firstPriceFromSelectors([
-        '.pdp-price_type_normal',
-        '.pdp-price',
-        '.pdp-product-price .notranslate',
-      ]);
+      domPrice =
+        firstPriceFromSelectors([
+          '.pdp-price_type_normal',
+          '.pdp-price',
+          '.pdp-product-price .notranslate',
+        ]) ?? findProminentCurrencyPrice();
     } else if (platform === 'tiki') {
       domTitle = firstText(['h1[data-view-id="pdp_product_name"]', 'h1']);
-      domPrice = firstPriceFromSelectors([
-        '.product-price__current-price',
-        '[data-view-id="pdp_price"]',
-      ]);
+      domPrice =
+        firstPriceFromSelectors([
+          '.product-price__current-price',
+          '[data-view-id="pdp_price"]',
+        ]) ?? findProminentCurrencyPrice();
     } else if (platform === 'tiktok') {
       domTitle = firstText(['[data-e2e="pdp-title"]', 'h1']);
-      domPrice = firstPriceFromSelectors(['[data-e2e="pdp-price"]', '[class*="price" i]']);
+      domPrice =
+        firstPriceFromSelectors(['[data-e2e="pdp-price"]']) ??
+        findProminentCurrencyPrice();
     } else {
       domTitle = firstText(['h1', '.product-title', '.product-name']);
-      domPrice = firstPriceFromSelectors([
-        '.special-price .price',
-        '.product-info-price .price',
-        '.box-info-product .price',
-        '.current-price',
-        '.product-price',
-      ]);
+      domPrice =
+        firstPriceFromSelectors([
+          '.special-price .price',
+          '.product-info-price .price',
+          '.box-info-product .price',
+          '.current-price',
+          '.product-price',
+        ]) ?? findProminentCurrencyPrice();
     }
 
     const title = (ld.title || domTitle || metaTitle || document.title || '').slice(0, 200);
-    const priceVnd = ld.priceVnd ?? metaPrice ?? domPrice ?? findNearbyCurrencyPrice();
+    const priceVnd = ld.priceVnd ?? metaPrice ?? domPrice ?? findProminentCurrencyPrice();
 
     const looksLikePdpUrl =
       /-i\.\d+\.\d+/i.test(url) ||

@@ -90,6 +90,10 @@ function renderTags() {
 
 function updateCompareLinks(titleText) {
   const q = encodeURIComponent((titleText || '').trim() || 'san pham');
+  const histEl = document.getElementById('cmp-history');
+  if (histEl && activeUrl) {
+    histEl.href = `https://muathongminh.vn/search?q=${encodeURIComponent(activeUrl)}`;
+  }
   document.getElementById('cmp-shopee').href = `https://shopee.vn/search?keyword=${q}`;
   document.getElementById('cmp-lazada').href = `https://www.lazada.vn/catalog/?q=${q}`;
   document.getElementById('cmp-tiki').href = `https://tiki.vn/search?q=${q}`;

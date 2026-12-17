@@ -5,6 +5,7 @@
   let latestExtracted = null;
   let latestMatch = null;
   let isBusy = false;
+  let retryTimer = null;
 
   const SIGNAL_MAP = {
     FAKE_SALE_RISK: { label: '🔴 Nguy cơ Sale ảo', bg: '#FEE2E2', color: '#B91C1C' },
@@ -131,6 +132,7 @@
           .dr-btn { border:none; border-radius:8px; padding:8px 10px; font-size:12px; font-weight:700; cursor:pointer; }
           .dr-btn-primary { background:#EE4D2D; color:#fff; width:100%; }
           .dr-btn-copy { background:#059669; color:#fff; font-size:11px; padding:5px 8px; white-space:nowrap; }
+          .dr-input { width:100%; border:1px solid #E5E7EB; border-radius:8px; padding:6px 8px; font-size:12px; color:#111827; background:#F9FAFB; }
           .dr-compare { display:flex; gap:6px; flex-wrap:wrap; }
           .dr-link { font-size:11px; color:#4F46E5; text-decoration:none; background:#EEF2FF; padding:4px 8px; border-radius:999px; font-weight:600; }
           .dr-muted { font-size:11px; color:#6B7280; }
@@ -148,6 +150,7 @@
 
       const titleDisplay = item?.name || latestExtracted.title || latestMatch?.suggestedName || 'Sản phẩm đang xem';
       const searchEnc = encodeURIComponent(titleDisplay);
+      const historyUrl = `https://muathongminh.vn/search?q=${encodeURIComponent(latestExtracted.url)}`;
 
       const trackedSection = item
         ? `
@@ -162,6 +165,7 @@
         `
         : `
           <div class="dr-muted">Giá đọc trên trang: <strong style="color:#111827">${formatVnd(latestExtracted.priceVnd)}</strong></div>
+          <input class="dr-input" id="dr-target-price" type="text" inputmode="numeric" placeholder="Giá mục tiêu muốn báo email (VNĐ, tùy chọn)" />
           <button class="dr-btn dr-btn-primary" id="dr-pin" ${isBusy || !latestExtracted.priceVnd ? 'disabled' : ''}>
             ${isBusy ? 'Đang lưu...' : latestExtracted.priceVnd ? '📌 Ghim theo dõi giá vào Deal Radar' : 'Mở popup trên thanh Chrome để nhập giá'}
           </button>
@@ -191,6 +195,7 @@
             ${trackedSection}
             ${voucherSection}
             <div class="dr-compare">
+              <a class="dr-link" target="_blank" rel="noopener" href="${historyUrl}">📊 Lịch sử 6T ↗</a>
               <a class="dr-link" target="_blank" rel="noopener" href="https://shopee.vn/search?keyword=${searchEnc}">Shopee ↗</a>
               <a class="dr-link" target="_blank" rel="noopener" href="https://www.lazada.vn/catalog/?q=${searchEnc}">Lazada ↗</a>
               <a class="dr-link" target="_blank" rel="noopener" href="https://tiki.vn/search?q=${searchEnc}">Tiki ↗</a>
@@ -217,6 +222,12 @@
 
       shadow.getElementById('dr-pin')?.addEventListener('click', async () => {
         if (isBusy || !latestExtracted?.priceVnd) return;
+        const targetRaw = shadow.getElementById('dr-target-price')?.value || '';
+        const targetDigits = targetRaw.replace(/[^\d]/g, '');
+        const parsedTarget = targetDigits ? Number(targetDigits) : null;
+        const targetPriceVnd =
+          parsedTarget && Number.isFinite(parsedTarget) && parsedTarget >= 1000 ? parsedTarget : null;
+
         isBusy = true;
         renderWidget();
         try {
@@ -226,6 +237,7 @@
               productUrl: latestExtracted.url,
               name: titleDisplay,
               currentPriceVnd: latestExtracted.priceVnd,
+              targetPriceVnd,
               categoryTag: 'Quan tâm',
             },
           });
@@ -245,8 +257,9 @@
     });
   }
 
-  async function syncCurrentPage() {
+  async function syncCurrentPage(attempt = 0) {
     if (typeof window.__dealRadarExtractPageProduct !== 'function') return;
+    const urlAtStart = window.location.href;
     const extracted = window.__dealRadarExtractPageProduct();
     latestExtracted = extracted;
 
@@ -257,6 +270,15 @@
     }
 
     renderWidget();
+    if (!extracted.priceVnd && attempt < 2) {
+      const nextDelay = attempt === 0 ? 1400 : 2200;
+      retryTimer = setTimeout(() => {
+        if (window.location.href === urlAtStart) {
+          void syncCurrentPage(attempt + 1);
+        }
+      }, nextDelay);
+    }
+
     try {
       const res = await chrome.runtime.sendMessage({
         type: 'MATCH_PRODUCT',
@@ -265,7 +287,7 @@
           priceVnd: extracted.priceVnd || undefined,
         },
       });
-      if (res?.ok) {
+      if (res?.ok && window.location.href === urlAtStart) {
         latestMatch = res.data;
         renderWidget();
       }
@@ -275,8 +297,12 @@
   }
 
   function scheduleCheck(delayMs) {
-    setTimeout(() => {
-      void syncCurrentPage();
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    retryTimer = setTimeout(() => {
+      void syncCurrentPage(0);
     }, delayMs);
   }
 

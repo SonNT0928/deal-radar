@@ -297,7 +297,9 @@ export function upsertVouchers(
   const nowIso = now.toISOString();
   const specialInfo = isSpecialSaleDay(now);
 
-  const selectStmt = db.prepare('SELECT id, is_special_sale_day, availability_status FROM vouchers WHERE fingerprint = ?');
+  const selectStmt = db.prepare(
+    'SELECT id, is_special_sale_day, availability_status, reported_exhausted_count FROM vouchers WHERE fingerprint = ?'
+  );
   const insertStmt = db.prepare(`
     INSERT INTO vouchers (
       external_id, platform, code, title, description, discount_percent,
@@ -345,7 +347,7 @@ export function upsertVouchers(
     seenFingerprintsBySource[item.sourceName].push(fingerprint);
 
     const existing = selectStmt.get(fingerprint) as
-      | { id: number; is_special_sale_day: number; availability_status: string }
+      | { id: number; is_special_sale_day: number; availability_status: string; reported_exhausted_count: number }
       | undefined;
     const isSpecialFlag = existing ? Boolean(existing.is_special_sale_day) : specialInfo.isSpecial;
     const scored = scoreVoucher({
@@ -358,8 +360,10 @@ export function upsertVouchers(
     });
 
     if (existing) {
+      const wasUserReportedExhausted = Number(existing.reported_exhausted_count ?? 0) > 0;
       const nextAvailability =
-        existing.availability_status === 'likely_exhausted'
+        existing.availability_status === 'likely_exhausted' ||
+        (existing.availability_status === 'exhausted' && !wasUserReportedExhausted)
           ? 'active'
           : existing.availability_status || 'active';
       updateStmt.run(

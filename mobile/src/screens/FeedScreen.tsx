@@ -190,6 +190,22 @@ export const FeedScreen: React.FC<{
   };
 
   const count30Plus = vouchers.filter((v) => v.discountPercent >= 30).length;
+  const hasActiveFilters =
+    minDiscount > 0 ||
+    platform !== 'all' ||
+    onlyFlash ||
+    onlyHot ||
+    hideDemo ||
+    search.trim().length > 0;
+
+  const resetAllFilters = () => {
+    setPlatform('all');
+    setMinDiscount(0);
+    setOnlyFlash(false);
+    setOnlyHot(false);
+    setHideDemo(false);
+    setSearch('');
+  };
 
   return (
     <View style={styles.container}>
@@ -390,8 +406,15 @@ export const FeedScreen: React.FC<{
             <View style={styles.centerBox}>
               <Ionicons name="pricetags-outline" size={40} color={COLORS.textMuted} />
               <Text style={styles.emptyText}>
-                Chưa có mã nào khớp bộ lọc hiện tại. Nhấn "Quét ngay" hoặc hạ mức % tối thiểu.
+                {hasActiveFilters && (health?.totalVouchers ?? 0) > 0
+                  ? `Đang lọc (VD: ≥${minDiscount}%), hiện chưa có mã khớp bộ lọc này. Có thể mở về "Mọi mức" để xem toàn bộ ưu đãi đang hoạt động.`
+                  : 'Chưa có mã nào khớp bộ lọc hiện tại. Nhấn "Quét ngay" hoặc hạ mức % tối thiểu.'}
               </Text>
+              {hasActiveFilters && (
+                <Pressable onPress={resetAllFilters} style={styles.resetFilterBtn}>
+                  <Text style={styles.resetFilterBtnText}>Xem tất cả (Mọi mức)</Text>
+                </Pressable>
+              )}
             </View>
           }
         />
@@ -483,6 +506,13 @@ const styles = StyleSheet.create({
   listContent: { padding: 14, paddingBottom: 28 },
   centerBox: { alignItems: 'center', justifyContent: 'center', padding: 36, gap: 10 },
   emptyText: { color: COLORS.textMuted, fontSize: 13, textAlign: 'center', lineHeight: 19 },
+  resetFilterBtn: {
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  resetFilterBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   quickModeRow: {
     flexDirection: 'row',
     gap: 8,
